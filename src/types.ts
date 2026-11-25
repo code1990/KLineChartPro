@@ -17,6 +17,7 @@ import type { KLineData, Styles, DeepPartial } from 'klinecharts'
 import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
 import type { Workspace } from './workspace'
+import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 
 export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-primary-color' |
@@ -98,4 +99,8 @@ export interface ChartPro {
   removeDrawingObject(id: string): boolean
   exportWorkspace(): Workspace
   importWorkspace(workspace: unknown): boolean
+  addComparison(symbol: SymbolInfo, options?: ComparisonSeriesOptions): Promise<boolean>
+  getComparison(): ComparisonSeries | null
+  setComparisonVisible(visible: boolean): boolean
+  removeComparison(): boolean
 }

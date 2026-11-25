@@ -22,6 +22,7 @@ import { SymbolInfo, Period, ChartPro, ChartProOptions, ProCssVariables } from '
 import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
 import type { Workspace } from './workspace'
+import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -171,5 +172,21 @@ export default class KLineChartPro implements ChartPro {
 
   importWorkspace (workspace: unknown): boolean {
     return this._chartApi!.importWorkspace(workspace)
+  }
+
+  addComparison (symbol: SymbolInfo, options?: ComparisonSeriesOptions): Promise<boolean> {
+    return this._chartApi!.addComparison(symbol, options)
+  }
+
+  getComparison (): ComparisonSeries | null {
+    return this._chartApi!.getComparison()
+  }
+
+  setComparisonVisible (visible: boolean): boolean {
+    return this._chartApi!.setComparisonVisible(visible)
+  }
+
+  removeComparison (): boolean {
+    return this._chartApi!.removeComparison()
   }
 }

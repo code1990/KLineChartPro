@@ -73,6 +73,15 @@ Exports a JSON-serializable v1 workspace containing the symbol, period, theme, l
 (workspace: unknown) => boolean
 ```
 Validates and restores a v1 workspace. It returns `false` for an invalid root object. Invalid indicators or drawings are skipped so other valid state can still restore. Workspace v1 does not persist datafeeds, callbacks, internal IDs, in-progress drawings, cloud storage, or multi-chart layouts.
+
+### addComparison(symbol, options)
+```typescript
+(symbol: SymbolInfo, options?: ComparisonSeriesOptions) => Promise<boolean>
+```
+Loads one secondary-symbol comparison line. Its first common bar is normalized to the primary price axis. It returns `false` if primary data is unavailable, the series have no common timestamp, loading fails, or a comparison already exists.
+
+### getComparison() / setComparisonVisible(visible) / removeComparison()
+Gets, shows/hides, or removes the current comparison. The first version supports one secondary symbol per chart; it is removed when the primary symbol or period changes and is not stored in Workspace.
 + `datafeed` Data access API implementation
 
 ## Chart API

@@ -25,6 +25,7 @@ import { Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOption
 import { IndicatorTemplate } from './indicator-template'
 import { DrawingObject } from './drawing-object'
 import { Workspace } from './workspace'
+import { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 
 import './index.less'
 
@@ -37,5 +38,5 @@ export {
 }
 
 export type {
-  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, Workspace
+  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, Workspace, ComparisonSeries, ComparisonSeriesOptions
 }

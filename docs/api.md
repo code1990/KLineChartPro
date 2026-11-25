@@ -73,6 +73,15 @@ if (drawing) {
 (workspace: unknown) => boolean
 ```
 校验并恢复 v1 工作区。根对象无效时返回 `false`；无效指标或绘图会被跳过，其他有效状态仍会恢复。v1 不保存 Datafeed、回调、内部 ID、未完成绘图、云端存储或多图布局。
+
+### addComparison(symbol, options)
+```typescript
+(symbol: SymbolInfo, options?: ComparisonSeriesOptions) => Promise<boolean>
+```
+加载并叠加一个副标价格对比线。副标以首个共同时间点归一化到主标价格轴；返回 `false` 表示主数据尚未加载、标的无共同时间点、数据请求失败或已有对比线。
+
+### getComparison() / setComparisonVisible(visible) / removeComparison()
+获取、显示/隐藏或移除当前对比线。首版每个图表仅支持一个副标；切换主标或周期会移除它，且不保存到 Workspace。
 + `datafeed` 数据接入api实现
 
 ## 图表API
