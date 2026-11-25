@@ -49,10 +49,10 @@ export default class KLineChartPro implements ChartPro {
     this._container.classList.add('klinecharts-pro')
     this._container.setAttribute('data-theme', options.theme ?? 'light')
 
-    render(
+    this._dispose = render(
       () => (
         <ChartProComponent
-          ref={(chart: ChartPro) => { this._chartApi = chart }}
+          ref={(chart: Omit<ChartPro, 'destroy'>) => { this._chartApi = chart }}
           styles={options.styles ?? {}}
           chartType={options.chartType ?? 'candlestick'}
           priceScale={options.priceScale ?? {}}
@@ -89,7 +89,17 @@ export default class KLineChartPro implements ChartPro {
 
   private _container: Nullable<HTMLElement>
 
-  private _chartApi: Nullable<ChartPro> = null
+  private _chartApi: Nullable<Omit<ChartPro, 'destroy'>> = null
+  private _dispose: (() => void) | null = null
+
+  destroy (): void {
+    if (this._dispose === null) return
+    this._dispose()
+    this._dispose = null
+    this._chartApi = null
+    this._container?.classList.remove('klinecharts-pro')
+    this._container?.removeAttribute('data-theme')
+  }
 
 
   setTheme (theme: string): void {

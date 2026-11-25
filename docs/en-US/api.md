@@ -68,6 +68,12 @@ The `☷` button in the drawing bar opens the same object list. The first versio
 ```
 Exports a JSON-serializable v1 workspace containing the symbol, period, theme, locale, timezone, chart styles, Pro CSS variables, completed indicators, and completed drawings.
 
+### destroy()
+```typescript
+() => void
+```
+Destroys this Pro instance and its core chart resources. It is safe to call repeatedly; a new `KLineChartPro` may then be created in the same container.
+
 ### importWorkspace(workspace)
 ```typescript
 (workspace: unknown) => boolean

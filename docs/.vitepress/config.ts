@@ -49,6 +49,10 @@ export default defineConfig({
           {
             text: '国际化',
             link: '/i18n'
+          },
+          {
+            text: '发布检查',
+            link: '/release-checklist'
           }
         ],
         docFooter: {
@@ -94,6 +98,10 @@ export default defineConfig({
           {
             text: 'Internationalization',
             link: '/en-US/i18n'
+          },
+          {
+            text: 'Release checklist',
+            link: '/en-US/release-checklist'
           }
         ]
       }

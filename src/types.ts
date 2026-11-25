@@ -86,6 +86,7 @@ export interface ChartProOptions {
 }
 
 export interface ChartPro {
+  destroy(): void
   setTheme(theme: string): void
   getTheme(): string
   setStyles(styles: DeepPartial<Styles>): void

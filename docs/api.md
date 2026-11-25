@@ -68,6 +68,12 @@ if (drawing) {
 ```
 导出可 JSON 序列化的 v1 工作区，包含 symbol、period、主题、语言、时区、图表样式、Pro CSS 变量、已完成指标和已完成绘图。
 
+### destroy()
+```typescript
+() => void
+```
+销毁 Pro 实例及其核心图表资源。此方法可重复调用；销毁后可在同一个容器中创建新的 `KLineChartPro` 实例。
+
 ### importWorkspace(workspace)
 ```typescript
 (workspace: unknown) => boolean

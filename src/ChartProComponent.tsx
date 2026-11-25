@@ -43,7 +43,7 @@ import { createPriceScale, type PriceScaleOptions } from './price-scale'
 import { createChartEvents, type ChartEvent, type ChartEventClickCallback } from './chart-event'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
-  ref: (chart: ChartPro) => void
+  ref: (chart: Omit<ChartPro, 'destroy'>) => void
 }
 
 function createTooltipFeature (id: string, code: string, marginLeft: number, color: string) {
