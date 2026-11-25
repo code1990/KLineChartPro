@@ -95,6 +95,13 @@ if (drawing) {
 () => Promise<number | null>
 ```
 返回当前 bar 距 Datafeed 明确给出的收盘 epoch milliseconds 的剩余毫秒；Datafeed 未实现 `getBarCloseTime()` 时返回 `null`，不会根据周期或本地时钟猜测交易时段。
+
+### setChartType(type) / getChartType()
+```typescript
+(type: ChartType) => void
+() => ChartType
+```
+切换或读取主图类型：`candlestick`、`bar`、`area`、`line`、`baseline`、`column`。类型只改变核心渲染样式，不转换 OHLC 数据；Workspace 通过核心 `styles.candle.type` 自动恢复。
 + `datafeed` 数据接入api实现
 
 ## 图表API

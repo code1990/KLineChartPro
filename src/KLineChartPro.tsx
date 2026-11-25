@@ -24,6 +24,7 @@ import type { DrawingObject } from './drawing-object'
 import type { Workspace } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import type { VisibleTimeRange } from './time-navigation'
+import type { ChartType } from './chart-type'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -51,6 +52,7 @@ export default class KLineChartPro implements ChartPro {
         <ChartProComponent
           ref={(chart: ChartPro) => { this._chartApi = chart }}
           styles={options.styles ?? {}}
+          chartType={options.chartType ?? 'candlestick'}
           cssVariables={options.cssVariables ?? {}}
           watermark={options.watermark ?? (Logo as Node)}
           theme={options.theme ?? 'light'}
@@ -201,5 +203,13 @@ export default class KLineChartPro implements ChartPro {
 
   getBarCountdown (): Promise<number | null> {
     return this._chartApi!.getBarCountdown()
+  }
+
+  setChartType (type: ChartType): void {
+    this._chartApi!.setChartType(type)
+  }
+
+  getChartType (): ChartType {
+    return this._chartApi!.getChartType()
   }
 }

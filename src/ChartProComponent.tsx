@@ -38,6 +38,7 @@ import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variable
 import { createWorkspaceOverlay, isWorkspace, type Workspace } from './workspace'
 import { createComparisonValues, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
 import { createVisibleTimeRange, getBarCountdown, type VisibleTimeRange } from './time-navigation'
+import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: ChartPro) => void
@@ -83,6 +84,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const [theme, setTheme] = createSignal(props.theme)
   const [styles, setStyles] = createSignal(props.styles)
+  const [chartType, setChartType] = createSignal<ChartType>(props.chartType)
   const [cssVariables, setCssVariables] = createSignal<ProCssVariables>(mergeProCssVariables({}, props.cssVariables))
   const [locale, setLocale] = createSignal(props.locale)
 
@@ -119,6 +121,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       name: indicatorName,
       paneId,
       createTooltipDataSource: ({ indicator }) => ({
+        name: indicator.shortName,
+        calcParamsText: '',
+        legends: [],
         features: [
           createTooltipFeature(indicator.visible ? 'invisible' : 'visible', indicator.visible ? '\ue901' : '\ue903', 8, theme() === 'dark' ? '#929AA5' : '#76808F'),
           createTooltipFeature('setting', '\ue902', 6, theme() === 'dark' ? '#929AA5' : '#76808F'),
@@ -258,13 +263,21 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     }
   }
 
+  const updateChartType = (value: ChartType): void => {
+    setChartType(value)
+    widget?.setStyles({ candle: { type: toCoreChartType(value) as never } })
+  }
+
   const isComparisonIndicator = (indicator: Indicator): boolean => indicator.id === comparison?.indicatorId
 
-  const exportWorkspace = (): Workspace => ({ version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: widget?.getStyles() ?? {}, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: widget?.getOverlays().map(createWorkspaceOverlay).filter((overlay): overlay is NonNullable<typeof overlay> => overlay !== null) ?? [] })
+  const exportWorkspace = (): Workspace => {
+    const chartStyles = (widget?.getStyles() ?? {}) as Styles
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: widget?.getOverlays().map(createWorkspaceOverlay).filter((overlay): overlay is NonNullable<typeof overlay> => overlay !== null) ?? [] }
+  }
 
   const importWorkspace = (workspace: unknown): boolean => {
     if (!isWorkspace(workspace) || !widget) return false
-    clearComparison(); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateCssVariables(workspace.cssVariables); setSymbol(workspace.symbol); setPeriod(workspace.period)
+    clearComparison(); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateCssVariables(workspace.cssVariables); setSymbol(workspace.symbol); setPeriod(workspace.period)
     widget.removeIndicator(); widget.removeOverlay()
     workspace.indicators.forEach(template => {
       if (!isIndicatorTemplate(template)) return
@@ -320,7 +333,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     removeComparison,
     getVisibleTimeRange,
     goToDate,
-    getBarCountdown: getCurrentBarCountdown
+    getBarCountdown: getCurrentBarCountdown,
+    setChartType: updateChartType,
+    getChartType: () => chartType()
   })
 
   const documentResize = () => {
@@ -437,6 +452,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     })
 
     if (widget) {
+      updateChartType(chartType())
       const watermarkContainer = widget.getDom('candle_pane', 'main')
       if (watermarkContainer) {
         let watermark = document.createElement('div')

@@ -27,6 +27,7 @@ import { DrawingObject } from './drawing-object'
 import { Workspace } from './workspace'
 import { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import { VisibleTimeRange } from './time-navigation'
+import { ChartType } from './chart-type'
 
 import './index.less'
 
@@ -39,5 +40,5 @@ export {
 }
 
 export type {
-  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, Workspace, ComparisonSeries, ComparisonSeriesOptions, VisibleTimeRange
+  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, Workspace, ComparisonSeries, ComparisonSeriesOptions, VisibleTimeRange, ChartType
 }

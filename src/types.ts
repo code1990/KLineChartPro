@@ -19,6 +19,7 @@ import type { DrawingObject } from './drawing-object'
 import type { Workspace } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import type { VisibleTimeRange } from './time-navigation'
+import type { ChartType } from './chart-type'
 
 export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-primary-color' |
@@ -64,6 +65,7 @@ export interface Datafeed {
 export interface ChartProOptions {
   container: string | HTMLElement
   styles?: DeepPartial<Styles>
+  chartType?: ChartType
   cssVariables?: ProCssVariables
   watermark?: string | Node
   theme?: string
@@ -108,4 +110,6 @@ export interface ChartPro {
   getVisibleTimeRange(): VisibleTimeRange | null
   goToDate(timestamp: number): boolean
   getBarCountdown(): Promise<number | null>
+  setChartType(type: ChartType): void
+  getChartType(): ChartType
 }

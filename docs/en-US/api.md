@@ -95,6 +95,13 @@ Gets the timestamps of the first and last visible bars, or moves to the nearest 
 () => Promise<number | null>
 ```
 Returns milliseconds until the current bar close supplied explicitly by `Datafeed.getBarCloseTime()`. It returns `null` when the datafeed does not implement that method and never guesses a market schedule from the period or local clock.
+
+### setChartType(type) / getChartType()
+```typescript
+(type: ChartType) => void
+() => ChartType
+```
+Sets or reads the main chart type: `candlestick`, `bar`, `area`, `line`, `baseline`, or `column`. It changes only the core rendering style and never transforms OHLC data. Workspace restores it through core `styles.candle.type`.
 + `datafeed` Data access API implementation
 
 ## Chart API
