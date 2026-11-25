@@ -18,6 +18,7 @@ import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
 import type { Workspace } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
+import type { VisibleTimeRange } from './time-navigation'
 
 export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-primary-color' |
@@ -57,6 +58,7 @@ export interface Datafeed {
   getHistoryKLineData (symbol: SymbolInfo, period: Period, from: number, to: number): Promise<KLineData[]>
   subscribe (symbol: SymbolInfo, period: Period, callback: DatafeedSubscribeCallback): void
   unsubscribe (symbol: SymbolInfo, period: Period): void
+  getBarCloseTime? (symbol: SymbolInfo, period: Period): Promise<number | null>
 }
 
 export interface ChartProOptions {
@@ -103,4 +105,7 @@ export interface ChartPro {
   getComparison(): ComparisonSeries | null
   setComparisonVisible(visible: boolean): boolean
   removeComparison(): boolean
+  getVisibleTimeRange(): VisibleTimeRange | null
+  goToDate(timestamp: number): boolean
+  getBarCountdown(): Promise<number | null>
 }

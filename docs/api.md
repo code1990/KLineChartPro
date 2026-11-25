@@ -82,6 +82,19 @@ if (drawing) {
 
 ### getComparison() / setComparisonVisible(visible) / removeComparison()
 获取、显示/隐藏或移除当前对比线。首版每个图表仅支持一个副标；切换主标或周期会移除它，且不保存到 Workspace。
+
+### getVisibleTimeRange() / goToDate(timestamp)
+```typescript
+() => VisibleTimeRange | null
+(timestamp: number) => boolean
+```
+获取当前可见的首尾 bar 时间戳，或定位到已加载数据中最接近的时间点。空数据或无效 timestamp 时跳转返回 `false`。
+
+### getBarCountdown()
+```typescript
+() => Promise<number | null>
+```
+返回当前 bar 距 Datafeed 明确给出的收盘 epoch milliseconds 的剩余毫秒；Datafeed 未实现 `getBarCloseTime()` 时返回 `null`，不会根据周期或本地时钟猜测交易时段。
 + `datafeed` 数据接入api实现
 
 ## 图表API

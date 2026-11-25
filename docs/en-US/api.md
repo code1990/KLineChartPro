@@ -82,6 +82,19 @@ Loads one secondary-symbol comparison line. Its first common bar is normalized t
 
 ### getComparison() / setComparisonVisible(visible) / removeComparison()
 Gets, shows/hides, or removes the current comparison. The first version supports one secondary symbol per chart; it is removed when the primary symbol or period changes and is not stored in Workspace.
+
+### getVisibleTimeRange() / goToDate(timestamp)
+```typescript
+() => VisibleTimeRange | null
+(timestamp: number) => boolean
+```
+Gets the timestamps of the first and last visible bars, or moves to the nearest loaded bar for a timestamp. Navigation returns `false` for empty data or an invalid timestamp.
+
+### getBarCountdown()
+```typescript
+() => Promise<number | null>
+```
+Returns milliseconds until the current bar close supplied explicitly by `Datafeed.getBarCloseTime()`. It returns `null` when the datafeed does not implement that method and never guesses a market schedule from the period or local clock.
 + `datafeed` Data access API implementation
 
 ## Chart API

@@ -37,6 +37,7 @@ import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './dr
 import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
 import { createWorkspaceOverlay, isWorkspace, type Workspace } from './workspace'
 import { createComparisonValues, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
+import { createVisibleTimeRange, getBarCountdown, type VisibleTimeRange } from './time-navigation'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: ChartPro) => void
@@ -240,6 +241,23 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const clearComparison = (): void => { removeComparison() }
 
+  const getVisibleTimeRange = (): VisibleTimeRange | null => widget === null ? null : createVisibleTimeRange(widget.getDataList(), widget.getVisibleRange())
+
+  const goToDate = (timestamp: number): boolean => {
+    if (!Number.isFinite(timestamp) || !widget || widget.getDataList().length === 0) return false
+    widget.scrollToTimestamp(timestamp)
+    return true
+  }
+
+  const getCurrentBarCountdown = async (): Promise<number | null> => {
+    try {
+      const closeTime = await props.datafeed.getBarCloseTime?.(symbol(), period())
+      return getBarCountdown(closeTime ?? null)
+    } catch (_) {
+      return null
+    }
+  }
+
   const isComparisonIndicator = (indicator: Indicator): boolean => indicator.id === comparison?.indicatorId
 
   const exportWorkspace = (): Workspace => ({ version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: widget?.getStyles() ?? {}, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: widget?.getOverlays().map(createWorkspaceOverlay).filter((overlay): overlay is NonNullable<typeof overlay> => overlay !== null) ?? [] })
@@ -299,7 +317,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     addComparison,
     getComparison,
     setComparisonVisible,
-    removeComparison
+    removeComparison,
+    getVisibleTimeRange,
+    goToDate,
+    getBarCountdown: getCurrentBarCountdown
   })
 
   const documentResize = () => {

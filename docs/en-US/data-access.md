@@ -55,6 +55,11 @@ class CustomDatafeed {
   unsubscribe (symbol: SymbolInfo, period: Period): void {
     // Complete ws subscription cancellation or http polling cancellation
   }
+
+  // Optional: the scheduled current-bar close in epoch milliseconds. Pro shows no countdown when omitted.
+  async getBarCloseTime (symbol: SymbolInfo, period: Period): Promise<number | null> {
+    return null
+  }
 }
 ```
 

@@ -55,6 +55,11 @@ class CustomDatafeed {
   unsubscribe (symbol: SymbolInfo, period: Period): void {
     // 完成ws订阅取消或者http轮询取消
   }
+
+  // 可选：当前 bar 的预计收盘时间（epoch milliseconds）。缺失时 Pro 不显示倒计时。
+  async getBarCloseTime (symbol: SymbolInfo, period: Period): Promise<number | null> {
+    return null
+  }
 }
 ```
 

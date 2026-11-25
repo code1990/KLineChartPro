@@ -23,6 +23,7 @@ import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
 import type { Workspace } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
+import type { VisibleTimeRange } from './time-navigation'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -188,5 +189,17 @@ export default class KLineChartPro implements ChartPro {
 
   removeComparison (): boolean {
     return this._chartApi!.removeComparison()
+  }
+
+  getVisibleTimeRange (): VisibleTimeRange | null {
+    return this._chartApi!.getVisibleTimeRange()
+  }
+
+  goToDate (timestamp: number): boolean {
+    return this._chartApi!.goToDate(timestamp)
+  }
+
+  getBarCountdown (): Promise<number | null> {
+    return this._chartApi!.getBarCountdown()
   }
 }
