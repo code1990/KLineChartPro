@@ -101,7 +101,16 @@ Returns milliseconds until the current bar close supplied explicitly by `Datafee
 (type: ChartType) => void
 () => ChartType
 ```
+
 Sets or reads the main chart type: `candlestick`, `bar`, `area`, `line`, `baseline`, or `column`. It changes only the core rendering style and never transforms OHLC data. Workspace restores it through core `styles.candle.type`.
+
+### setPriceScale(options) / getPriceScale()
+```typescript
+(options: Partial<PriceScaleOptions>) => void
+() => PriceScaleOptions
+```
+
+Sets or reads the main price scale. `mode` supports `normal`, `percentage`, and `logarithm`; `inverted` reverses the price axis; `locked` only disables price-axis scaling and dragging—it does not pause data, indicators, or the time axis. Workspace export persists this state; older workspaces without it safely fall back to normal, non-inverted, unlocked.
 + `datafeed` Data access API implementation
 
 ## Chart API

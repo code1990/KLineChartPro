@@ -39,6 +39,7 @@ import { createWorkspaceOverlay, isWorkspace, type Workspace } from './workspace
 import { createComparisonValues, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
 import { createVisibleTimeRange, getBarCountdown, type VisibleTimeRange } from './time-navigation'
 import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
+import { createPriceScale, type PriceScaleOptions } from './price-scale'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: ChartPro) => void
@@ -85,6 +86,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const [theme, setTheme] = createSignal(props.theme)
   const [styles, setStyles] = createSignal(props.styles)
   const [chartType, setChartType] = createSignal<ChartType>(props.chartType)
+  const [priceScale, setPriceScale] = createSignal<PriceScaleOptions>(createPriceScale(props.priceScale))
   const [cssVariables, setCssVariables] = createSignal<ProCssVariables>(mergeProCssVariables({}, props.cssVariables))
   const [locale, setLocale] = createSignal(props.locale)
 
@@ -268,16 +270,22 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     widget?.setStyles({ candle: { type: toCoreChartType(value) as never } })
   }
 
+  const updatePriceScale = (options: Partial<PriceScaleOptions>): void => {
+    const next = createPriceScale({ ...priceScale(), ...options })
+    setPriceScale(next)
+    widget?.overrideYAxis({ paneId: 'candle_pane', name: next.mode, reverse: next.inverted, scrollZoomEnabled: !next.locked })
+  }
+
   const isComparisonIndicator = (indicator: Indicator): boolean => indicator.id === comparison?.indicatorId
 
   const exportWorkspace = (): Workspace => {
     const chartStyles = (widget?.getStyles() ?? {}) as Styles
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: widget?.getOverlays().map(createWorkspaceOverlay).filter((overlay): overlay is NonNullable<typeof overlay> => overlay !== null) ?? [] }
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: widget?.getOverlays().map(createWorkspaceOverlay).filter((overlay): overlay is NonNullable<typeof overlay> => overlay !== null) ?? [], priceScale: { ...priceScale() } }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
     if (!isWorkspace(workspace) || !widget) return false
-    clearComparison(); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateCssVariables(workspace.cssVariables); setSymbol(workspace.symbol); setPeriod(workspace.period)
+    clearComparison(); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updatePriceScale(workspace.priceScale ?? {}); updateCssVariables(workspace.cssVariables); setSymbol(workspace.symbol); setPeriod(workspace.period)
     widget.removeIndicator(); widget.removeOverlay()
     workspace.indicators.forEach(template => {
       if (!isIndicatorTemplate(template)) return
@@ -335,7 +343,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     goToDate,
     getBarCountdown: getCurrentBarCountdown,
     setChartType: updateChartType,
-    getChartType: () => chartType()
+    getChartType: () => chartType(),
+    setPriceScale: updatePriceScale,
+    getPriceScale: () => ({ ...priceScale() })
   })
 
   const documentResize = () => {
@@ -453,6 +463,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
     if (widget) {
       updateChartType(chartType())
+      updatePriceScale(priceScale())
       const watermarkContainer = widget.getDom('candle_pane', 'main')
       if (watermarkContainer) {
         let watermark = document.createElement('div')
@@ -661,20 +672,18 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         <SettingModal
           locale={props.locale}
           currentStyles={utils.clone(widget!.getStyles())}
-          currentYAxisName={widget!.getYAxes({ paneId: 'candle_pane' })[0]?.name ?? 'normal'}
+          currentPriceScale={priceScale()}
           onClose={() => { setSettingModalVisible(false) }}
           onChange={style => {
             widget?.setStyles(style)
           }}
-          onYAxisNameChange={name => {
-            widget?.overrideYAxis({ paneId: 'candle_pane', name })
-          }}
+          onPriceScaleChange={updatePriceScale}
           onRestoreDefault={(options: SelectDataSourceItem[]) => {
             const style = {}
             options.forEach(option => {
               const key = option.key
-              if (key === 'yAxis.type') {
-                widget?.overrideYAxis({ paneId: 'candle_pane', name: 'normal' })
+              if (key === 'yAxis.type' || key === 'yAxis.reverse' || key === 'yAxis.locked') {
+                updatePriceScale({ mode: 'normal', inverted: false, locked: false })
               } else {
                 lodashSet(style, key, utils.formatValue(widgetDefaultStyles(), key))
               }

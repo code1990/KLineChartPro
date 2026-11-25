@@ -20,6 +20,7 @@ import type { Workspace } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import type { VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
+import type { PriceScaleOptions } from './price-scale'
 
 export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-primary-color' |
@@ -66,6 +67,7 @@ export interface ChartProOptions {
   container: string | HTMLElement
   styles?: DeepPartial<Styles>
   chartType?: ChartType
+  priceScale?: Partial<PriceScaleOptions>
   cssVariables?: ProCssVariables
   watermark?: string | Node
   theme?: string
@@ -112,4 +114,6 @@ export interface ChartPro {
   getBarCountdown(): Promise<number | null>
   setChartType(type: ChartType): void
   getChartType(): ChartType
+  setPriceScale(options: Partial<PriceScaleOptions>): void
+  getPriceScale(): PriceScaleOptions
 }

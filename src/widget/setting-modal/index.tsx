@@ -22,20 +22,21 @@ import type { SelectDataSourceItem } from '../../component'
 
 import i18n from '../../i18n'
 import { getOptions } from './data'
+import type { PriceScaleOptions } from '../../price-scale'
 
 export interface SettingModalProps {
   locale: string
   currentStyles: Styles
-  currentYAxisName: string
+  currentPriceScale: PriceScaleOptions
   onClose: () => void
   onChange: (style: DeepPartial<Styles>) => void
-  onYAxisNameChange: (name: string) => void
+  onPriceScaleChange: (options: Partial<PriceScaleOptions>) => void
   onRestoreDefault: (options: SelectDataSourceItem[]) => void
 }
 
 const SettingModal: Component<SettingModalProps> = props => {
   const [styles, setStyles] = createSignal(props.currentStyles)
-  const [yAxisName, setYAxisName] = createSignal(props.currentYAxisName)
+  const [priceScale, setPriceScale] = createSignal(props.currentPriceScale)
   const [options, setOptions] = createSignal(getOptions(props.locale))
 
   createEffect(() => {
@@ -43,9 +44,10 @@ const SettingModal: Component<SettingModalProps> = props => {
   })
 
   const update = (option: SelectDataSourceItem, newValue: any) => {
-    if (option.key === 'yAxis.type') {
-      setYAxisName(newValue === 'log' ? 'logarithm' : newValue)
-      props.onYAxisNameChange(newValue === 'log' ? 'logarithm' : newValue)
+    if (option.key === 'yAxis.type' || option.key === 'yAxis.reverse' || option.key === 'yAxis.locked') {
+      const patch = option.key === 'yAxis.type' ? { mode: newValue } : option.key === 'yAxis.reverse' ? { inverted: newValue } : { locked: newValue }
+      setPriceScale(current => ({ ...current, ...patch }))
+      props.onPriceScaleChange(patch)
       return
     }
     const style = {}
@@ -65,7 +67,7 @@ const SettingModal: Component<SettingModalProps> = props => {
         {
           children: i18n('restore_default', props.locale),
           onClick: () => {
-            setYAxisName('normal')
+            setPriceScale({ mode: 'normal', inverted: false, locked: false })
             props.onRestoreDefault(options())
             props.onClose()
           }
@@ -78,13 +80,19 @@ const SettingModal: Component<SettingModalProps> = props => {
           {
             option => {
               let component
-              const value = option.key === 'yAxis.type' ? yAxisName() : utils.formatValue(styles(), option.key)
+              const value = option.key === 'yAxis.type'
+                ? priceScale().mode
+                : option.key === 'yAxis.reverse'
+                  ? priceScale().inverted
+                  : option.key === 'yAxis.locked'
+                    ? priceScale().locked
+                    : utils.formatValue(styles(), option.key)
               switch (option.component) {
                 case 'select': {
                   component = (
                     <Select
                       style={{ width: '120px' }}
-                      value={i18n(value as string, props.locale)}
+                      value={option.dataSource?.find(item => item.key === value)?.text ?? i18n(value as string, props.locale)}
                       dataSource={option.dataSource}
                       onSelected={(data) => {
                         const newValue = (data as SelectDataSourceItem).key

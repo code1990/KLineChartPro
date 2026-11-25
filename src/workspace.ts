@@ -2,6 +2,7 @@ import type { DeepPartial, Overlay, Point, Styles } from 'klinecharts'
 
 import type { IndicatorTemplate } from './indicator-template'
 import type { Period, ProCssVariables, SymbolInfo } from './types'
+import type { PriceScaleOptions } from './price-scale'
 
 export interface WorkspaceOverlay {
   name: string
@@ -26,6 +27,7 @@ export interface Workspace {
   cssVariables: ProCssVariables
   indicators: IndicatorTemplate[]
   overlays: WorkspaceOverlay[]
+  priceScale?: PriceScaleOptions
 }
 
 export function createWorkspaceOverlay (overlay: Overlay): WorkspaceOverlay | null {

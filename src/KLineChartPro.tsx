@@ -25,6 +25,7 @@ import type { Workspace } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import type { VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
+import type { PriceScaleOptions } from './price-scale'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -53,6 +54,7 @@ export default class KLineChartPro implements ChartPro {
           ref={(chart: ChartPro) => { this._chartApi = chart }}
           styles={options.styles ?? {}}
           chartType={options.chartType ?? 'candlestick'}
+          priceScale={options.priceScale ?? {}}
           cssVariables={options.cssVariables ?? {}}
           watermark={options.watermark ?? (Logo as Node)}
           theme={options.theme ?? 'light'}
@@ -211,5 +213,13 @@ export default class KLineChartPro implements ChartPro {
 
   getChartType (): ChartType {
     return this._chartApi!.getChartType()
+  }
+
+  setPriceScale (options: Partial<PriceScaleOptions>): void {
+    this._chartApi!.setPriceScale(options)
+  }
+
+  getPriceScale (): PriceScaleOptions {
+    return this._chartApi!.getPriceScale()
   }
 }

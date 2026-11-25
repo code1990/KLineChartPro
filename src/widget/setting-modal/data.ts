@@ -59,12 +59,17 @@ export function getOptions (locale: string) {
       dataSource: [
         { key: 'normal', text: i18n('normal', locale) },
         { key: 'percentage', text: i18n('percentage', locale) },
-        { key: 'log', text: i18n('log', locale) }
+        { key: 'logarithm', text: i18n('log', locale) }
       ],
     },
     {
       key: 'yAxis.reverse',
       text: i18n('reverse_coordinate', locale),
+      component: 'switch',
+    },
+    {
+      key: 'yAxis.locked',
+      text: i18n('lock', locale),
       component: 'switch',
     },
     {

@@ -101,7 +101,16 @@ if (drawing) {
 (type: ChartType) => void
 () => ChartType
 ```
+
 切换或读取主图类型：`candlestick`、`bar`、`area`、`line`、`baseline`、`column`。类型只改变核心渲染样式，不转换 OHLC 数据；Workspace 通过核心 `styles.candle.type` 自动恢复。
+
+### setPriceScale(options) / getPriceScale()
+```typescript
+(options: Partial<PriceScaleOptions>) => void
+() => PriceScaleOptions
+```
+
+设置或读取主图价格轴。`mode` 支持 `normal`、`percentage`、`logarithm`；`inverted` 反转价格轴；`locked` 仅禁止价格轴缩放/拖动，不会暂停数据、指标或时间轴。Workspace 导出会保存此状态；旧 Workspace 缺失该字段时安全回退到 normal、未反转、未锁定。
 + `datafeed` 数据接入api实现
 
 ## 图表API
