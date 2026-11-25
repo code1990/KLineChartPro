@@ -31,7 +31,8 @@ export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-text-color' |
   '--klinecharts-pro-text-second-color' |
   '--klinecharts-pro-border-color' |
-  '--klinecharts-pro-selected-color',
+  '--klinecharts-pro-selected-color' |
+  '--klinecharts-pro-font-family',
   string | null
 >>
 

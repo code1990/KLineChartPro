@@ -31,13 +31,38 @@ export interface SelectProps {
 const Select: Component<SelectProps> = props => {
   const [open, setOpen] = createSignal(false)
 
+  const select = (data: SelectDataSourceItem | string) => {
+    const item = data as SelectDataSourceItem
+    // @ts-expect-error
+    const value = item[props.valueKey ?? 'text'] ?? data
+    if (props.value !== value) {
+      props.onSelected?.(data)
+    }
+    setOpen(false)
+  }
+
   return (
     <div
       style={props.style}
       class={`klinecharts-pro-select ${props.class ?? ''} ${open() ? 'klinecharts-pro-select-show' : ''}`}
-      tabIndex="0"
+      role="button"
+      aria-haspopup="listbox"
+      aria-expanded={open()}
+      tabIndex={0}
       onClick={_ => { setOpen(o => !o) }}
-      onBlur={_ => { setOpen(false) }}>
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          setOpen(o => !o)
+        } else if (event.key === 'Escape') {
+          setOpen(false)
+        }
+      }}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setOpen(false)
+        }
+      }}>
       <div
         class="selector-container">
         <span class="value">{props.value}</span>
@@ -47,7 +72,7 @@ const Select: Component<SelectProps> = props => {
         (props.dataSource && props.dataSource.length > 0) &&
         <div
           class="drop-down-container">
-          <ul>
+          <ul role="listbox">
             {
               props.dataSource.map(data => {
                 const d = data as SelectDataSourceItem
@@ -55,12 +80,21 @@ const Select: Component<SelectProps> = props => {
                 const v = d[props.valueKey ?? 'text'] ?? data
                 return (
                   <li
-                    onClick={e => {
-                      e.stopPropagation()
-                      if (props.value !== v) {
-                        props.onSelected?.(data)
+                    role="option"
+                    tabIndex={open() ? 0 : -1}
+                    onClick={event => {
+                      event.stopPropagation()
+                      select(data)
+                    }}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        select(data)
+                      } else if (event.key === 'Escape') {
+                        event.stopPropagation()
+                        setOpen(false)
                       }
-                      setOpen(false)
                     }}>
                     {v}
                   </li>

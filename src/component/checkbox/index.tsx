@@ -48,6 +48,12 @@ export interface CheckboxProps {
 const Checkbox: Component<CheckboxProps> = props => {
   const [innerChecked, setInnderChecked] = createSignal(props.checked ?? false)
 
+  const toggle = () => {
+    const checked = !innerChecked()
+    props.onChange?.(checked)
+    setInnderChecked(checked)
+  }
+
   createEffect(() => {
     if ('checked' in props) {
       setInnderChecked(props.checked as boolean)
@@ -58,10 +64,15 @@ const Checkbox: Component<CheckboxProps> = props => {
     <div
       style={props.style}
       class={`klinecharts-pro-checkbox ${(innerChecked() && 'checked') || ''} ${props.class || ''}`}
-      onClick={_ => {
-        const ck = !innerChecked();
-        props.onChange && props.onChange(ck);
-        setInnderChecked(ck);
+      role="checkbox"
+      aria-checked={innerChecked()}
+      tabIndex={0}
+      onClick={toggle}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          toggle()
+        }
       }}>
       {innerChecked() ? <CheckedIcon/> : <NormalIcon/>}
       {

@@ -17,6 +17,7 @@ The css style uses css variables to control the color, as follows,
   --klinecharts-pro-text-second-color: #76808F;
   --klinecharts-pro-border-color: #ebedf1;
   --klinecharts-pro-selected-color: rgba(22, 119, 255, 0.15);
+  --klinecharts-pro-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 /* Dark theme colors  */
@@ -27,6 +28,7 @@ The css style uses css variables to control the color, as follows,
   --klinecharts-pro-text-color: #F8F8F8;
   --klinecharts-pro-text-second-color: #929AA5;
   --klinecharts-pro-border-color: #292929;
+  --klinecharts-pro-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 ```
 
@@ -40,6 +42,7 @@ const chart = new KLineChartPro({
 
 chart.setCssVariables({
   '--klinecharts-pro-background-color': '#101010',
+  '--klinecharts-pro-font-family': 'ui-monospace, monospace',
   '--klinecharts-pro-primary-color': null
 })
 ```

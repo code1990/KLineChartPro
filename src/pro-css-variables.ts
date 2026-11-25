@@ -8,7 +8,8 @@ export const PRO_CSS_VARIABLE_NAMES = [
   '--klinecharts-pro-text-color',
   '--klinecharts-pro-text-second-color',
   '--klinecharts-pro-border-color',
-  '--klinecharts-pro-selected-color'
+  '--klinecharts-pro-selected-color',
+  '--klinecharts-pro-font-family'
 ] as const
 
 export function mergeProCssVariables (current: ProCssVariables, update: ProCssVariables): ProCssVariables {

@@ -26,8 +26,15 @@ const Switch: Component<SwitchProps> = props => {
     <div
       style={props.style}
       class={`klinecharts-pro-switch ${props.open ? 'turn-on' : 'turn-off'} ${props.class ?? ''}`}
-      onClick={_ => {
-        props.onChange && props.onChange()
+      role="switch"
+      aria-checked={props.open}
+      tabIndex={0}
+      onClick={props.onChange}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          props.onChange()
+        }
       }}>
       <i
         class="thumb"/>
