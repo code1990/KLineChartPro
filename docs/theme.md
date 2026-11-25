@@ -29,3 +29,19 @@ css样式采用css变量控制颜色，具体如下，
   --klinecharts-pro-border-color: #292929;
 }
 ```
+
+同样可在创建图表时或运行时通过 API 设置这些已文档化的变量：
+
+```ts
+const chart = new KLineChartPro({
+  // 其他必填配置...
+  cssVariables: { '--klinecharts-pro-primary-color': '#8b5cf6' }
+})
+
+chart.setCssVariables({
+  '--klinecharts-pro-background-color': '#101010',
+  '--klinecharts-pro-primary-color': null
+})
+```
+
+`setStyles()` 用于 KLineChart Canvas，`setCssVariables()` 用于 Pro DOM UI；二者刻意保持独立。

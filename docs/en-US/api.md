@@ -6,6 +6,7 @@ new KLineChartPro(
   options: {
     container: string | HTMLElement;
     styles?: DeepPartial<Styles>;
+    cssVariables?: ProCssVariables;
     watermark?: string | Node;
     theme?: string;
     locale?: string;
@@ -22,6 +23,7 @@ new KLineChartPro(
 ```
 + `container` Container id or container
 + `styles` Core chart styles
++ `cssVariables` Pro UI CSS variable overrides. Only the documented `--klinecharts-pro-*` tokens are supported.
 + `watermark` Watermark
 + `theme` Theme
 + `locale` Language
@@ -85,6 +87,18 @@ Set core chart styles.
 () => Styles
 ```
 Get core chart styles.
+
+### setCssVariables(variables)
+```typescript
+(variables: ProCssVariables) => void
+```
+Updates Pro UI CSS variables. Use `null` to remove an API-provided override and fall back to the current theme.
+
+### getCssVariables()
+```typescript
+() => ProCssVariables
+```
+Gets CSS variables set through the Pro API.
 
 ### setLocale(locale)
 ```typescript

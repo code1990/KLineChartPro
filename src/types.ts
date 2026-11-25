@@ -17,6 +17,18 @@ import type { KLineData, Styles, DeepPartial } from 'klinecharts'
 import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
 
+export type ProCssVariables = Partial<Record<
+  '--klinecharts-pro-primary-color' |
+  '--klinecharts-pro-hover-background-color' |
+  '--klinecharts-pro-background-color' |
+  '--klinecharts-pro-popover-background-color' |
+  '--klinecharts-pro-text-color' |
+  '--klinecharts-pro-text-second-color' |
+  '--klinecharts-pro-border-color' |
+  '--klinecharts-pro-selected-color',
+  string | null
+>>
+
 export interface SymbolInfo {
   ticker: string
   name?: string
@@ -48,6 +60,7 @@ export interface Datafeed {
 export interface ChartProOptions {
   container: string | HTMLElement
   styles?: DeepPartial<Styles>
+  cssVariables?: ProCssVariables
   watermark?: string | Node
   theme?: string
   locale?: string
@@ -66,6 +79,8 @@ export interface ChartPro {
   getTheme(): string
   setStyles(styles: DeepPartial<Styles>): void
   getStyles(): Styles
+  setCssVariables(variables: ProCssVariables): void
+  getCssVariables(): ProCssVariables
   setLocale(locale: string): void
   getLocale(): string
   setTimezone(timezone: string): void

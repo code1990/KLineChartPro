@@ -31,9 +31,10 @@ import {
 
 import { translateTimezone } from './widget/timezone-modal/data'
 
-import { SymbolInfo, Period, ChartProOptions, ChartPro } from './types'
+import { SymbolInfo, Period, ChartProOptions, ChartPro, ProCssVariables } from './types'
 import { createIndicatorTemplate, isIndicatorTemplate, type IndicatorTemplate } from './indicator-template'
 import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './drawing-object'
+import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: ChartPro) => void
@@ -79,6 +80,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const [theme, setTheme] = createSignal(props.theme)
   const [styles, setStyles] = createSignal(props.styles)
+  const [cssVariables, setCssVariables] = createSignal<ProCssVariables>(mergeProCssVariables({}, props.cssVariables))
   const [locale, setLocale] = createSignal(props.locale)
 
   const [symbol, setSymbol] = createSignal(props.symbol)
@@ -138,11 +140,41 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       (update.lock === undefined || overlay.lock === update.lock)
   }
 
+  const applyCssVariables = (variables: ProCssVariables): void => {
+    const container = widgetRef?.closest('.klinecharts-pro') as HTMLElement | null
+    if (!container) {
+      return
+    }
+    PRO_CSS_VARIABLE_NAMES.forEach(name => {
+      const value = variables[name]
+      if (value === null) {
+        container.style.removeProperty(name)
+      } else if (typeof value === 'string') {
+        container.style.setProperty(name, value)
+      }
+    })
+  }
+
+  const updateCssVariables = (variables: ProCssVariables): void => {
+    setCssVariables(current => mergeProCssVariables(current, variables))
+    applyCssVariables(variables)
+  }
+
+  const removeDrawingObject = (id: string): boolean => {
+    if (!isDrawingObjectId(id)) {
+      return false
+    }
+    widget?.removeOverlay({ id })
+    return widget?.getOverlays({ id }).length === 0
+  }
+
   props.ref({
     setTheme,
     getTheme: () => theme(),
     setStyles,
     getStyles: () => widget!.getStyles(),
+    setCssVariables: updateCssVariables,
+    getCssVariables: () => ({ ...cssVariables() }),
     setLocale,
     getLocale: () => locale(),
     setTimezone: (timezone: string) => { setTimezone({ key: timezone, text: translateTimezone(props.timezone, locale()) }) },
@@ -167,7 +199,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getDrawingObjects: (): DrawingObject[] => refreshDrawingObjects(),
     setDrawingObjectVisible: (id: string, visible: boolean): boolean => updateDrawingObject(id, { visible }),
     setDrawingObjectLocked: (id: string, lock: boolean): boolean => updateDrawingObject(id, { lock }),
-    removeDrawingObject: (id: string): boolean => isDrawingObjectId(id) && widget?.removeOverlay({ id }) === true
+    removeDrawingObject
   })
 
   const documentResize = () => {
@@ -244,6 +276,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   })
 
   onMount(() => {
+    applyCssVariables(cssVariables())
     window.addEventListener('resize', documentResize)
     widget = init(widgetRef!, {
       formatter: {
@@ -584,7 +617,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
               if (updateDrawingObject(id, { lock })) refreshDrawingObjects()
             }}
             onRemove={(id) => {
-              if (widget?.removeOverlay({ id })) refreshDrawingObjects()
+              if (removeDrawingObject(id)) refreshDrawingObjects()
             }}/>
         </Show>
         <div

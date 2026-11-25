@@ -18,7 +18,7 @@ import { utils, type Nullable, type DeepPartial, type Styles } from 'klinecharts
 
 import ChartProComponent from './ChartProComponent'
 
-import { SymbolInfo, Period, ChartPro, ChartProOptions } from './types'
+import { SymbolInfo, Period, ChartPro, ChartProOptions, ProCssVariables } from './types'
 import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
 
@@ -48,6 +48,7 @@ export default class KLineChartPro implements ChartPro {
         <ChartProComponent
           ref={(chart: ChartPro) => { this._chartApi = chart }}
           styles={options.styles ?? {}}
+          cssVariables={options.cssVariables ?? {}}
           watermark={options.watermark ?? (Logo as Node)}
           theme={options.theme ?? 'light'}
           locale={options.locale ?? 'zh-CN'}
@@ -97,6 +98,14 @@ export default class KLineChartPro implements ChartPro {
 
   getStyles(): Styles {
     return this._chartApi!.getStyles()
+  }
+
+  setCssVariables (variables: ProCssVariables): void {
+    this._chartApi!.setCssVariables(variables)
+  }
+
+  getCssVariables (): ProCssVariables {
+    return this._chartApi!.getCssVariables()
   }
 
   setLocale (locale: string): void {

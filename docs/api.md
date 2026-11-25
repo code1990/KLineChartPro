@@ -6,6 +6,7 @@ new KLineChartPro(
   options: {
     container: string | HTMLElement;
     styles?: DeepPartial<Styles>;
+    cssVariables?: ProCssVariables;
     watermark?: string | Node;
     theme?: string;
     locale?: string;
@@ -22,6 +23,7 @@ new KLineChartPro(
 ```
 + `container` 容器id或者容器
 + `styles` 核心图表样式
++ `cssVariables` Pro UI 的 CSS 变量覆盖；仅支持文档列出的 `--klinecharts-pro-*` token。
 + `watermark` 水印
 + `theme` 主题
 + `locale` 语言类型
@@ -85,6 +87,18 @@ if (drawing) {
 () => Styles
 ```
 获取核心图表样式
+
+### setCssVariables(variables)
+```typescript
+(variables: ProCssVariables) => void
+```
+设置 Pro UI 的 CSS 变量。传入 `null` 会删除通过 API 设置的覆盖，回退到当前主题。
+
+### getCssVariables()
+```typescript
+() => ProCssVariables
+```
+获取通过 Pro API 设置的 CSS 变量。
 
 ### setLocale(locale)
 ```typescript

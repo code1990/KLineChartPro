@@ -29,3 +29,19 @@ The css style uses css variables to control the color, as follows,
   --klinecharts-pro-border-color: #292929;
 }
 ```
+
+The same documented variables can be supplied when creating the chart or changed at runtime:
+
+```ts
+const chart = new KLineChartPro({
+  // other required options...
+  cssVariables: { '--klinecharts-pro-primary-color': '#8b5cf6' }
+})
+
+chart.setCssVariables({
+  '--klinecharts-pro-background-color': '#101010',
+  '--klinecharts-pro-primary-color': null
+})
+```
+
+`setStyles()` customizes the KLineChart canvas; `setCssVariables()` customizes Pro DOM UI. They are intentionally separate.
