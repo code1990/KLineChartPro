@@ -16,7 +16,7 @@ import { createSignal, createEffect, onMount, Show, onCleanup, startTransition, 
 
 import {
   init, dispose, utils, Nullable, Chart, OverlayMode, Styles,
-  TooltipIconPosition, ActionType, PaneOptions, Indicator, DomPosition, FormatDateType
+  TooltipIconPosition, ActionType, PaneOptions, Indicator, DomPosition, FormatDateType, type DataLoader
 } from 'klinecharts'
 
 import lodashSet from 'lodash/set'
@@ -35,11 +35,6 @@ import { SymbolInfo, Period, ChartProOptions, ChartPro } from './types'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: ChartPro) => void
-}
-
-interface PrevSymbolPeriod {
-  symbol: SymbolInfo
-  period: Period
 }
 
 function createIndicator (widget: Nullable<Chart>, indicatorName: string, isStack?: boolean, paneOptions?: PaneOptions): Nullable<string> {
@@ -70,8 +65,6 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   let widget: Nullable<Chart> = null
 
   let priceUnitDom: HTMLElement
-
-  let loading = false
 
   const [theme, setTheme] = createSignal(props.theme)
   const [styles, setStyles] = createSignal(props.styles)
@@ -172,6 +165,23 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     return [from, to]
   }
 
+  const toChartSymbol = (symbol: SymbolInfo) => ({
+    ...symbol,
+    pricePrecision: symbol.pricePrecision ?? 2,
+    volumePrecision: symbol.volumePrecision ?? 0
+  })
+
+  const toChartPeriod = (period: Period) => ({
+    type: period.timespan as 'second' | 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year',
+    span: period.multiplier
+  })
+
+  const toDatafeedPeriod = (period: { type: string, span: number }): Period => ({
+    timespan: period.type,
+    multiplier: period.span,
+    text: ''
+  })
+
   onMount(() => {
     window.addEventListener('resize', documentResize)
     widget = init(widgetRef!, {
@@ -229,6 +239,46 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       priceUnitDom = document.createElement('span')
       priceUnitDom.className = 'klinecharts-pro-price-unit'
       priceUnitContainer?.appendChild(priceUnitDom)
+
+      let dataRequestId = 0
+      const dataLoader: DataLoader = {
+        getBars: async ({ type, timestamp, symbol, period, callback }) => {
+          const requestId = ++dataRequestId
+          if (type === 'init') {
+            setLoadingVisible(true)
+          }
+          try {
+            let from: number
+            let to: number
+            if (type === 'forward' && timestamp !== null) {
+              [to] = adjustFromTo(toDatafeedPeriod(period), timestamp, 1)
+              [from] = adjustFromTo(toDatafeedPeriod(period), to, 500)
+            } else {
+              [from, to] = adjustFromTo(toDatafeedPeriod(period), new Date().getTime(), 500)
+            }
+            const data = await props.datafeed.getHistoryKLineData(symbol as unknown as SymbolInfo, toDatafeedPeriod(period), from, to)
+            if (requestId === dataRequestId) {
+              callback(data, { forward: type !== 'backward' && data.length > 0, backward: false })
+            }
+          } catch (_) {
+            if (requestId === dataRequestId) {
+              callback([], { forward: false, backward: false })
+            }
+          } finally {
+            if (requestId === dataRequestId && type === 'init') {
+              setLoadingVisible(false)
+            }
+          }
+        },
+        subscribeBar: ({ symbol, period, callback }) => {
+          props.datafeed.subscribe(symbol as unknown as SymbolInfo, toDatafeedPeriod(period), callback)
+        },
+        unsubscribeBar: ({ symbol, period }) => {
+          ++dataRequestId
+          props.datafeed.unsubscribe(symbol as unknown as SymbolInfo, toDatafeedPeriod(period))
+        }
+      }
+      widget.setDataLoader(dataLoader)
     }
 
     mainIndicators().forEach(indicator => {
@@ -243,18 +293,6 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       }
     })
     setSubIndicators(subIndicatorMap)
-    widget?.loadMore(timestamp => {
-      loading = true
-      const get = async () => {
-        const p = period()
-        const [to] = adjustFromTo(p, timestamp!, 1)
-        const [from] = adjustFromTo(p, to, 500)
-        const kLineDataList = await props.datafeed.getHistoryKLineData(symbol(), p, from, to)
-        widget?.applyMoreData(kLineDataList, kLineDataList.length > 0)
-        loading = false
-      }
-      get()
-    })
     widget?.subscribeAction(ActionType.OnTooltipIconClick, (data) => {
       if (data.indicatorName) {
         switch (data.iconId) {
@@ -305,32 +343,11 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     } else {
       priceUnitDom.style.display = 'none'
     }
-    widget?.setPriceVolumePrecision(s?.pricePrecision ?? 2, s?.volumePrecision ?? 0)
+    widget?.setSymbol(toChartSymbol(s))
   })
 
-  createEffect((prev?: PrevSymbolPeriod) => {
-    if (!loading) {
-      if (prev) {
-        props.datafeed.unsubscribe(prev.symbol, prev.period)
-      }
-      const s = symbol()
-      const p = period()
-      loading = true
-      setLoadingVisible(true)
-      const get = async () => {
-        const [from, to] = adjustFromTo(p, new Date().getTime(), 500)
-        const kLineDataList = await props.datafeed.getHistoryKLineData(s, p, from, to)
-        widget?.applyNewData(kLineDataList, kLineDataList.length > 0)
-        props.datafeed.subscribe(s, p, data => {
-          widget?.updateData(data)
-        })
-        loading = false
-        setLoadingVisible(false)
-      }
-      get()
-      return { symbol: s, period: p }
-    }
-    return prev
+  createEffect(() => {
+    widget?.setPeriod(toChartPeriod(period()))
   })
 
   createEffect(() => {
