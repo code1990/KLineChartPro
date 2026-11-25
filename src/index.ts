@@ -22,6 +22,7 @@ import KLineChartPro from './KLineChartPro'
 import { load } from './i18n'
 
 import { Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro } from './types'
+import { IndicatorTemplate } from './indicator-template'
 
 import './index.less'
 
@@ -34,5 +35,5 @@ export {
 }
 
 export type {
-  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro
+  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate
 }

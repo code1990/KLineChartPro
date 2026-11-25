@@ -32,6 +32,7 @@ import {
 import { translateTimezone } from './widget/timezone-modal/data'
 
 import { SymbolInfo, Period, ChartProOptions, ChartPro } from './types'
+import { createIndicatorTemplate, isIndicatorTemplate, type IndicatorTemplate } from './indicator-template'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: ChartPro) => void
@@ -129,7 +130,20 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     setSymbol,
     getSymbol: () => symbol(),
     setPeriod,
-    getPeriod: () => period()
+    getPeriod: () => period(),
+    exportIndicatorTemplates: (): IndicatorTemplate[] => widget?.getIndicators().map(createIndicatorTemplate) ?? [],
+    applyIndicatorTemplate: (template: IndicatorTemplate): boolean => {
+      if (!isIndicatorTemplate(template)) {
+        return false
+      }
+      const indicator = widget?.getIndicators().find(item => item.name === template.name && (item.paneId === 'candle_pane') === template.isMain)
+      return indicator !== undefined && widget?.overrideIndicator({
+        id: indicator.id,
+        name: indicator.name,
+        calcParams: template.calcParams,
+        visible: template.visible
+      }) === true
+    }
   })
 
   const documentResize = () => {

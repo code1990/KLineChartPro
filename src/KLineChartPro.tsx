@@ -19,6 +19,7 @@ import { utils, type Nullable, type DeepPartial, type Styles } from 'klinecharts
 import ChartProComponent from './ChartProComponent'
 
 import { SymbolInfo, Period, ChartPro, ChartProOptions } from './types'
+import type { IndicatorTemplate } from './indicator-template'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -127,5 +128,13 @@ export default class KLineChartPro implements ChartPro {
 
   getPeriod (): Period {
     return this._chartApi!.getPeriod()
+  }
+
+  exportIndicatorTemplates (): IndicatorTemplate[] {
+    return this._chartApi!.exportIndicatorTemplates()
+  }
+
+  applyIndicatorTemplate (template: IndicatorTemplate): boolean {
+    return this._chartApi!.applyIndicatorTemplate(template)
   }
 }

@@ -32,6 +32,17 @@ new KLineChartPro(
 + `timezone` 时区
 + `mainIndicators` 主图指标
 + `subIndicators` 副图指标
++ `exportIndicatorTemplates()` 导出当前已存在指标的模板列表。模板仅包含名称、计算参数、可见状态和主图/副图位置，可直接 JSON 序列化。
++ `applyIndicatorTemplate(template)` 将模板应用到当前图表中同名、同位置的已存在指标；成功返回 `true`，指标不存在或模板无效时返回 `false`。
+
+```ts
+const template = chart.exportIndicatorTemplates().find(item => item.name === 'MA')
+if (template) {
+  chart.applyIndicatorTemplate(template)
+}
+```
+
+首版不会自动创建缺失指标，也不保存模板；应用模板前请先通过 Pro 指标面板创建对应指标。
 + `datafeed` 数据接入api实现
 
 ## 图表API

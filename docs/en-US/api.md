@@ -32,6 +32,17 @@ new KLineChartPro(
 + `timezone` Timezone
 + `mainIndicators` Main indicators
 + `subIndicators` Sub indicators
++ `exportIndicatorTemplates()` Exports templates for the indicators currently on the chart. A template contains only the name, calculation parameters, visibility, and main/sub-pane placement, so it can be JSON serialized.
++ `applyIndicatorTemplate(template)` Applies a template to an existing indicator with the same name and placement on the current chart. It returns `true` on success and `false` if the template is invalid or the indicator does not exist.
+
+```ts
+const template = chart.exportIndicatorTemplates().find(item => item.name === 'MA')
+if (template) {
+  chart.applyIndicatorTemplate(template)
+}
+```
+
+The first version does not create missing indicators or persist templates. Create the target indicator through the Pro indicator panel before applying a template.
 + `datafeed` Data access API implementation
 
 ## Chart API

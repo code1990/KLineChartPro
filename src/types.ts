@@ -14,6 +14,8 @@
 
 import type { KLineData, Styles, DeepPartial } from 'klinecharts'
 
+import type { IndicatorTemplate } from './indicator-template'
+
 export interface SymbolInfo {
   ticker: string
   name?: string
@@ -71,4 +73,6 @@ export interface ChartPro {
   getSymbol(): SymbolInfo
   setPeriod(period: Period): void
   getPeriod(): Period
+  exportIndicatorTemplates(): IndicatorTemplate[]
+  applyIndicatorTemplate(template: IndicatorTemplate): boolean
 }
