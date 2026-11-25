@@ -236,4 +236,8 @@ export default class KLineChartPro implements ChartPro {
   onChartEventClick (callback: ChartEventClickCallback): () => void {
     return this._chartApi!.onChartEventClick(callback)
   }
+
+  onSymbolChange (callback: (symbol: SymbolInfo) => void): () => void { return this._chartApi!.onSymbolChange(callback) }
+  onPeriodChange (callback: (period: Period) => void): () => void { return this._chartApi!.onPeriodChange(callback) }
+  onVisibleTimeRangeChange (callback: (range: VisibleTimeRange) => void): () => void { return this._chartApi!.onVisibleTimeRangeChange(callback) }
 }

@@ -30,6 +30,7 @@ import { VisibleTimeRange } from './time-navigation'
 import { ChartType } from './chart-type'
 import { PriceScaleMode, PriceScaleOptions } from './price-scale'
 import { ChartEvent, ChartEventClickCallback, ChartEventType } from './chart-event'
+import { ChartSyncGroup } from './chart-sync-group'
 
 import './index.less'
 
@@ -38,6 +39,7 @@ overlays.forEach(o => { registerOverlay(o) })
 export {
   DefaultDatafeed,
   KLineChartPro,
+  ChartSyncGroup,
   load as loadLocales
 }
 

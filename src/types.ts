@@ -121,4 +121,7 @@ export interface ChartPro {
   setChartEvents(events: ChartEvent[]): void
   getChartEvents(): ChartEvent[]
   onChartEventClick(callback: ChartEventClickCallback): () => void
+  onSymbolChange(callback: (symbol: SymbolInfo) => void): () => void
+  onPeriodChange(callback: (period: Period) => void): () => void
+  onVisibleTimeRangeChange(callback: (range: VisibleTimeRange) => void): () => void
 }

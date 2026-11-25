@@ -94,6 +94,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const [symbol, setSymbol] = createSignal(props.symbol)
   const [period, setPeriod] = createSignal(props.period)
+  const symbolCallbacks = new Set<(symbol: SymbolInfo) => void>()
+  const periodCallbacks = new Set<(period: Period) => void>()
+  const visibleRangeCallbacks = new Set<(range: VisibleTimeRange) => void>()
   const [indicatorModalVisible, setIndicatorModalVisible] = createSignal(false)
   const [mainIndicators, setMainIndicators] = createSignal([...(props.mainIndicators!)])
   const [subIndicators, setSubIndicators] = createSignal({})
@@ -254,6 +257,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const getVisibleTimeRange = (): VisibleTimeRange | null => widget === null ? null : createVisibleTimeRange(widget.getDataList(), widget.getVisibleRange())
 
+  const updateSymbol = (value: SymbolInfo): void => { clearComparison(); setSymbol(value); symbolCallbacks.forEach(callback => callback(value)) }
+  const updatePeriod = (value: Period): void => { clearComparison(); setPeriod(value); periodCallbacks.forEach(callback => callback(value)) }
+
   const goToDate = (timestamp: number): boolean => {
     if (!Number.isFinite(timestamp) || !widget || widget.getDataList().length === 0) return false
     widget.scrollToTimestamp(timestamp)
@@ -298,7 +304,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const importWorkspace = (workspace: unknown): boolean => {
     if (!isWorkspace(workspace) || !widget) return false
-    clearComparison(); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updatePriceScale(workspace.priceScale ?? {}); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); setSymbol(workspace.symbol); setPeriod(workspace.period)
+    clearComparison(); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updatePriceScale(workspace.priceScale ?? {}); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
     widget.removeIndicator(); widget.removeOverlay()
     workspace.indicators.forEach(template => {
       if (!isIndicatorTemplate(template)) return
@@ -325,9 +331,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getLocale: () => locale(),
     setTimezone: (timezone: string) => { setTimezone({ key: timezone, text: translateTimezone(props.timezone, locale()) }) },
     getTimezone: () => timezone().key,
-    setSymbol: value => { clearComparison(); setSymbol(value) },
+    setSymbol: updateSymbol,
     getSymbol: () => symbol(),
-    setPeriod: value => { clearComparison(); setPeriod(value) },
+    setPeriod: updatePeriod,
     getPeriod: () => period(),
     exportIndicatorTemplates: (): IndicatorTemplate[] => widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [],
     applyIndicatorTemplate: (template: IndicatorTemplate): boolean => {
@@ -364,7 +370,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     onChartEventClick: callback => {
       chartEventCallbacks.add(callback)
       return () => { chartEventCallbacks.delete(callback) }
-    }
+    },
+    onSymbolChange: callback => { symbolCallbacks.add(callback); return () => { symbolCallbacks.delete(callback) } },
+    onPeriodChange: callback => { periodCallbacks.add(callback); return () => { periodCallbacks.delete(callback) } },
+    onVisibleTimeRangeChange: callback => { visibleRangeCallbacks.add(callback); return () => { visibleRangeCallbacks.delete(callback) } }
   })
 
   const documentResize = () => {
@@ -543,6 +552,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         }
       }
       widget.setDataLoader(dataLoader)
+      widget.subscribeAction('onVisibleRangeChange', () => {
+        const range = getVisibleTimeRange()
+        if (range) visibleRangeCallbacks.forEach(callback => callback(range))
+      })
     }
 
     mainIndicators().forEach(indicator => {
@@ -642,7 +655,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         <SymbolSearchModal
           locale={props.locale}
           datafeed={props.datafeed}
-          onSymbolSelected={symbol => { clearComparison(); setSymbol(symbol) }}
+          onSymbolSelected={updateSymbol}
           onClose={() => { setSymbolSearchModalVisible(false) }}/>
       </Show>
       <Show when={indicatorModalVisible()}>
@@ -743,7 +756,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           } catch (e) {}    
         }}
         onSymbolClick={() => { setSymbolSearchModalVisible(!symbolSearchModalVisible()) }}
-        onPeriodChange={value => { clearComparison(); setPeriod(value) }}
+        onPeriodChange={updatePeriod}
         onIndicatorClick={() => { setIndicatorModalVisible((visible => !visible)) }}
         onTimezoneClick={() => { setTimezoneModalVisible((visible => !visible)) }}
         onSettingClick={() => { setSettingModalVisible((visible => !visible)) }}

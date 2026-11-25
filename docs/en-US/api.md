@@ -120,6 +120,17 @@ Sets or reads the main price scale. `mode` supports `normal`, `percentage`, and 
 ```
 
 Sets or reads host-provided time-scale events. Each item needs a stable `id`, an epoch-milliseconds `timestamp`, an `idea`, `corporate_action`, or `news` type, and a title. Clicking a marker returns the original event; the returned function unsubscribes the callback. Invalid events and duplicate ids are ignored individually. Events are persisted in Workspace, but Pro never fetches news, corporate actions, or other external data.
+
+### ChartSyncGroup
+```typescript
+const group = new ChartSyncGroup()
+group.add(chartA)
+group.add(chartB)
+group.remove(chartB)
+group.destroy()
+```
+
+Synchronizes existing Pro instances' symbol, period, and visible time-range start. A source lock prevents feedback loops. DOM layout, datafeeds, and zoom ratios remain host-owned.
 + `datafeed` Data access API implementation
 
 ## Chart API

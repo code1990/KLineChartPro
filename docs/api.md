@@ -120,6 +120,17 @@ if (drawing) {
 ```
 
 设置或读取宿主提供的时间轴事件；每项需要稳定 `id`、epoch milliseconds `timestamp`、`idea` / `corporate_action` / `news` 类型和标题。点击标记时回调返回原始事件；返回的函数用于取消监听。无效或重复 ID 的事件逐项忽略。事件会保存到 Workspace，但 Pro 不抓取新闻、公司行为或其他外部数据。
+
+### ChartSyncGroup
+```typescript
+const group = new ChartSyncGroup()
+group.add(chartA)
+group.add(chartB)
+group.remove(chartB)
+group.destroy()
+```
+
+同步已有 Pro 实例的 symbol、period 和可见时间范围起点；协调器带来源锁以避免循环。DOM 布局、数据源和缩放比例仍由宿主控制。
 + `datafeed` 数据接入api实现
 
 ## 图表API
