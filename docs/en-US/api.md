@@ -61,6 +61,18 @@ if (drawing) {
 ```
 
 The `☷` button in the drawing bar opens the same object list. The first version does not include copying, sorting, context menus, undo/redo, or cross-chart synchronization.
+
+### exportWorkspace()
+```typescript
+() => Workspace
+```
+Exports a JSON-serializable v1 workspace containing the symbol, period, theme, locale, timezone, chart styles, Pro CSS variables, completed indicators, and completed drawings.
+
+### importWorkspace(workspace)
+```typescript
+(workspace: unknown) => boolean
+```
+Validates and restores a v1 workspace. It returns `false` for an invalid root object. Invalid indicators or drawings are skipped so other valid state can still restore. Workspace v1 does not persist datafeeds, callbacks, internal IDs, in-progress drawings, cloud storage, or multi-chart layouts.
 + `datafeed` Data access API implementation
 
 ## Chart API

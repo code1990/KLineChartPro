@@ -21,6 +21,7 @@ import ChartProComponent from './ChartProComponent'
 import { SymbolInfo, Period, ChartPro, ChartProOptions, ProCssVariables } from './types'
 import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
+import type { Workspace } from './workspace'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -162,5 +163,13 @@ export default class KLineChartPro implements ChartPro {
 
   removeDrawingObject (id: string): boolean {
     return this._chartApi!.removeDrawingObject(id)
+  }
+
+  exportWorkspace (): Workspace {
+    return this._chartApi!.exportWorkspace()
+  }
+
+  importWorkspace (workspace: unknown): boolean {
+    return this._chartApi!.importWorkspace(workspace)
   }
 }

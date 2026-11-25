@@ -61,6 +61,18 @@ if (drawing) {
 ```
 
 绘图栏的 `☷` 按钮可打开同样的对象列表。首版不包含对象复制、排序、右键菜单、撤销/重做或跨图表同步。
+
+### exportWorkspace()
+```typescript
+() => Workspace
+```
+导出可 JSON 序列化的 v1 工作区，包含 symbol、period、主题、语言、时区、图表样式、Pro CSS 变量、已完成指标和已完成绘图。
+
+### importWorkspace(workspace)
+```typescript
+(workspace: unknown) => boolean
+```
+校验并恢复 v1 工作区。根对象无效时返回 `false`；无效指标或绘图会被跳过，其他有效状态仍会恢复。v1 不保存 Datafeed、回调、内部 ID、未完成绘图、云端存储或多图布局。
 + `datafeed` 数据接入api实现
 
 ## 图表API

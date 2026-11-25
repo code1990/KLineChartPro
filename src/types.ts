@@ -16,6 +16,7 @@ import type { KLineData, Styles, DeepPartial } from 'klinecharts'
 
 import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
+import type { Workspace } from './workspace'
 
 export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-primary-color' |
@@ -95,4 +96,6 @@ export interface ChartPro {
   setDrawingObjectVisible(id: string, visible: boolean): boolean
   setDrawingObjectLocked(id: string, lock: boolean): boolean
   removeDrawingObject(id: string): boolean
+  exportWorkspace(): Workspace
+  importWorkspace(workspace: unknown): boolean
 }

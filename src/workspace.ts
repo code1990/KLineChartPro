@@ -1,0 +1,48 @@
+import type { DeepPartial, Overlay, Point, Styles } from 'klinecharts'
+
+import type { IndicatorTemplate } from './indicator-template'
+import type { Period, ProCssVariables, SymbolInfo } from './types'
+
+export interface WorkspaceOverlay {
+  name: string
+  groupId: string
+  paneId: string
+  points: Array<Partial<Point>>
+  visible: boolean
+  lock: boolean
+  mode: Overlay['mode']
+  styles: Overlay['styles']
+  extendData: unknown
+}
+
+export interface Workspace {
+  version: 1
+  symbol: SymbolInfo
+  period: Period
+  theme: string
+  locale: string
+  timezone: string
+  styles: DeepPartial<Styles>
+  cssVariables: ProCssVariables
+  indicators: IndicatorTemplate[]
+  overlays: WorkspaceOverlay[]
+}
+
+export function createWorkspaceOverlay (overlay: Overlay): WorkspaceOverlay | null {
+  if (overlay.currentStep !== -1) return null
+  return {
+    name: overlay.name, groupId: overlay.groupId, paneId: overlay.paneId,
+    points: overlay.points.map(point => ({ ...point })), visible: overlay.visible, lock: overlay.lock,
+    mode: overlay.mode, styles: overlay.styles, extendData: overlay.extendData
+  }
+}
+
+export function isWorkspace (value: unknown): value is Workspace {
+  if (typeof value !== 'object' || value === null) return false
+  const workspace = value as Partial<Workspace>
+  return workspace.version === 1 && typeof workspace.symbol === 'object' && workspace.symbol !== null &&
+    typeof workspace.period === 'object' && workspace.period !== null && typeof workspace.theme === 'string' &&
+    typeof workspace.locale === 'string' && typeof workspace.timezone === 'string' &&
+    typeof workspace.styles === 'object' && workspace.styles !== null && typeof workspace.cssVariables === 'object' &&
+    workspace.cssVariables !== null && Array.isArray(workspace.indicators) && Array.isArray(workspace.overlays)
+}

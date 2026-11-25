@@ -35,6 +35,7 @@ import { SymbolInfo, Period, ChartProOptions, ChartPro, ProCssVariables } from '
 import { createIndicatorTemplate, isIndicatorTemplate, type IndicatorTemplate } from './indicator-template'
 import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './drawing-object'
 import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
+import { createWorkspaceOverlay, isWorkspace, type Workspace } from './workspace'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: ChartPro) => void
@@ -168,8 +169,33 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     return widget?.getOverlays({ id }).length === 0
   }
 
+  const updateTheme = (value: string): void => {
+    setTheme(value)
+    widgetRef?.closest('.klinecharts-pro')?.setAttribute('data-theme', value)
+  }
+
+  const exportWorkspace = (): Workspace => ({ version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: widget?.getStyles() ?? {}, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().map(createIndicatorTemplate) ?? [], overlays: widget?.getOverlays().map(createWorkspaceOverlay).filter((overlay): overlay is NonNullable<typeof overlay> => overlay !== null) ?? [] })
+
+  const importWorkspace = (workspace: unknown): boolean => {
+    if (!isWorkspace(workspace) || !widget) return false
+    updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateCssVariables(workspace.cssVariables); setSymbol(workspace.symbol); setPeriod(workspace.period)
+    widget.removeIndicator(); widget.removeOverlay()
+    workspace.indicators.forEach(template => {
+      if (!isIndicatorTemplate(template)) return
+      const indicatorId = createIndicator(template.name, true, template.isMain ? 'candle_pane' : undefined)
+      const indicator = indicatorId ? widget?.getIndicators({ id: indicatorId })[0] : undefined
+      if (indicator) widget?.overrideIndicator({ id: indicator.id, name: indicator.name, calcParams: template.calcParams, visible: template.visible })
+    })
+    const indicators = widget.getIndicators()
+    setMainIndicators(indicators.filter(indicator => indicator.paneId === 'candle_pane').map(indicator => indicator.name))
+    setSubIndicators(Object.fromEntries(indicators.filter(indicator => indicator.paneId !== 'candle_pane').map(indicator => [indicator.name, indicator.paneId])))
+    workspace.overlays.forEach(overlay => { if (typeof overlay?.name === 'string' && Array.isArray(overlay.points)) widget?.createOverlay(overlay) })
+    refreshDrawingObjects()
+    return true
+  }
+
   props.ref({
-    setTheme,
+    setTheme: updateTheme,
     getTheme: () => theme(),
     setStyles,
     getStyles: () => widget!.getStyles(),
@@ -199,7 +225,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getDrawingObjects: (): DrawingObject[] => refreshDrawingObjects(),
     setDrawingObjectVisible: (id: string, visible: boolean): boolean => updateDrawingObject(id, { visible }),
     setDrawingObjectLocked: (id: string, lock: boolean): boolean => updateDrawingObject(id, { lock }),
-    removeDrawingObject
+    removeDrawingObject,
+    exportWorkspace,
+    importWorkspace
   })
 
   const documentResize = () => {
