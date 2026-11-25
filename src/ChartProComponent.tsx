@@ -16,7 +16,7 @@ import { createSignal, createEffect, onMount, Show, onCleanup, startTransition, 
 
 import {
   init, dispose, utils, Nullable, Chart, OverlayMode, Styles,
-  TooltipIconPosition, ActionType, PaneOptions, Indicator, DomPosition, FormatDateType, type DataLoader
+  DomPosition, type DataLoader, type Indicator
 } from 'klinecharts'
 
 import lodashSet from 'lodash/set'
@@ -37,27 +37,36 @@ export interface ChartProComponentProps extends Required<Omit<ChartProOptions, '
   ref: (chart: ChartPro) => void
 }
 
-function createIndicator (widget: Nullable<Chart>, indicatorName: string, isStack?: boolean, paneOptions?: PaneOptions): Nullable<string> {
-  if (indicatorName === 'VOL') {
-    paneOptions = { gap: { bottom: 2 }, ...paneOptions }
+function createTooltipFeature (id: string, code: string, marginLeft: number, color: string) {
+  return {
+    id,
+    position: 'middle' as const,
+    marginLeft,
+    marginTop: 7,
+    marginRight: 0,
+    marginBottom: 0,
+    paddingLeft: 0,
+    paddingTop: 0,
+    paddingRight: 0,
+    paddingBottom: 0,
+    borderRadius: 0,
+    type: 'icon_font' as const,
+    content: { code, family: 'icomoon' },
+    size: 14,
+    color,
+    activeColor: color,
+    backgroundColor: 'transparent',
+    activeBackgroundColor: 'rgba(22, 119, 255, 0.15)'
   }
-  return widget?.createIndicator({
-    name: indicatorName,
-    // @ts-expect-error
-    createTooltipDataSource: ({ indicator, defaultStyles }) => {
-      const icons = []
-      if (indicator.visible) {
-        icons.push(defaultStyles.tooltip.icons[1])
-        icons.push(defaultStyles.tooltip.icons[2])
-        icons.push(defaultStyles.tooltip.icons[3])
-      } else {
-        icons.push(defaultStyles.tooltip.icons[0])
-        icons.push(defaultStyles.tooltip.icons[2])
-        icons.push(defaultStyles.tooltip.icons[3])
-      }
-      return { icons }
-    }
-  }, isStack, paneOptions) ?? null
+}
+
+export function isIndicatorTooltipFeatureEvent (data: unknown): data is { paneId: string, indicator: Indicator, feature: { id: string } } {
+  if (typeof data !== 'object' || data === null) {
+    return false
+  }
+  const event = data as { paneId?: unknown, indicator?: unknown, feature?: unknown }
+  return typeof event.paneId === 'string' && typeof event.indicator === 'object' && event.indicator !== null &&
+    typeof event.feature === 'object' && event.feature !== null && typeof (event.feature as { id?: unknown }).id === 'string'
 }
 
 const ChartProComponent: Component<ChartProComponentProps> = props => {
@@ -93,6 +102,20 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const [indicatorSettingModalParams, setIndicatorSettingModalParams] = createSignal({
     visible: false, indicatorName: '', paneId: '', calcParams: [] as Array<any>
   })
+
+  const createIndicator = (indicatorName: string, isStack?: boolean, paneId?: string): Nullable<string> => {
+    return widget?.createIndicator({
+      name: indicatorName,
+      paneId,
+      createTooltipDataSource: ({ indicator }) => ({
+        features: [
+          createTooltipFeature(indicator.visible ? 'invisible' : 'visible', indicator.visible ? '\ue901' : '\ue903', 8, theme() === 'dark' ? '#929AA5' : '#76808F'),
+          createTooltipFeature('setting', '\ue902', 6, theme() === 'dark' ? '#929AA5' : '#76808F'),
+          createTooltipFeature('close', '\ue900', 6, theme() === 'dark' ? '#929AA5' : '#76808F')
+        ]
+      })
+    }, isStack) ?? null
+  }
 
   props.ref({
     setTheme,
@@ -185,38 +208,38 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   onMount(() => {
     window.addEventListener('resize', documentResize)
     widget = init(widgetRef!, {
-      customApi: {
-        formatDate: (dateTimeFormat: Intl.DateTimeFormat, timestamp, format: string, type: FormatDateType) => {
+      formatter: {
+        formatDate: ({ dateTimeFormat, timestamp, type }) => {
           const p = period()
           switch (p.timespan) {
             case 'minute': {
-              if (type === FormatDateType.XAxis) {
-                return utils.formatDate(dateTimeFormat, timestamp, 'HH:mm')
+              if (type === 'xAxis') {
+                return utils.formatDate({ dateTimeFormat, timestamp, template: 'HH:mm' })
               }
-              return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD HH:mm')
+              return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD HH:mm' })
             }
             case 'hour': {
-              if (type === FormatDateType.XAxis) {
-                return utils.formatDate(dateTimeFormat, timestamp, 'MM-DD HH:mm')
+              if (type === 'xAxis') {
+                return utils.formatDate({ dateTimeFormat, timestamp, template: 'MM-DD HH:mm' })
               }
-              return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD HH:mm')
+              return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD HH:mm' })
             }
             case 'day':
-            case 'week': return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD')
+            case 'week': return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD' })
             case 'month': {
-              if (type === FormatDateType.XAxis) {
-                return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM')
+              if (type === 'xAxis') {
+                return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM' })
               }
-              return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD')
+              return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD' })
             }
             case 'year': {
-              if (type === FormatDateType.XAxis) {
-                return utils.formatDate(dateTimeFormat, timestamp, 'YYYY')
+              if (type === 'xAxis') {
+                return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY' })
               }
-              return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD')
+              return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD' })
             }
           }
-          return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD HH:mm')
+          return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD HH:mm' })
         }
       }
     })
@@ -282,46 +305,46 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     }
 
     mainIndicators().forEach(indicator => {
-      createIndicator(widget, indicator, true, { id: 'candle_pane' })
+      createIndicator(indicator, true, 'candle_pane')
     })
     const subIndicatorMap = {}
     props.subIndicators!.forEach(indicator => {
-      const paneId = createIndicator(widget, indicator, true)
+      const paneId = createIndicator(indicator, true)
       if (paneId) {
         // @ts-expect-error
         subIndicatorMap[indicator] = paneId
       }
     })
     setSubIndicators(subIndicatorMap)
-    widget?.subscribeAction(ActionType.OnTooltipIconClick, (data) => {
-      if (data.indicatorName) {
-        switch (data.iconId) {
+    widget?.subscribeAction('onIndicatorTooltipFeatureClick', (data) => {
+      if (isIndicatorTooltipFeatureEvent(data)) {
+        const { paneId, indicator, feature } = data
+        switch (feature.id) {
           case 'visible': {
-            widget?.overrideIndicator({ name: data.indicatorName, visible: true }, data.paneId)
+            widget?.overrideIndicator({ id: indicator.id, visible: true })
             break
           }
           case 'invisible': {
-            widget?.overrideIndicator({ name: data.indicatorName, visible: false }, data.paneId)
+            widget?.overrideIndicator({ id: indicator.id, visible: false })
             break
           }
           case 'setting': {
-            const indicator = widget?.getIndicatorByPaneId(data.paneId, data.indicatorName) as Indicator
             setIndicatorSettingModalParams({
-              visible: true, indicatorName: data.indicatorName, paneId: data.paneId, calcParams: indicator.calcParams
+              visible: true, indicatorName: indicator.name, paneId, calcParams: indicator.calcParams
             })
             break
           }
           case 'close': {
-            if (data.paneId === 'candle_pane') {
+            if (paneId === 'candle_pane') {
               const newMainIndicators = [...mainIndicators()]
-              widget?.removeIndicator('candle_pane', data.indicatorName)
-              newMainIndicators.splice(newMainIndicators.indexOf(data.indicatorName), 1)
+              widget?.removeIndicator({ id: indicator.id })
+              newMainIndicators.splice(newMainIndicators.indexOf(indicator.name), 1)
               setMainIndicators(newMainIndicators)
             } else {
               const newIndicators = { ...subIndicators() }
-              widget?.removeIndicator(data.paneId, data.indicatorName)
+              widget?.removeIndicator({ id: indicator.id })
               // @ts-expect-error
-              delete newIndicators[data.indicatorName]
+              delete newIndicators[indicator.name]
               setSubIndicators(newIndicators)
             }
           }
@@ -353,91 +376,6 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   createEffect(() => {
     const t = theme()
     widget?.setStyles(t)
-    const color = t === 'dark' ? '#929AA5' : '#76808F'
-    widget?.setStyles({
-      indicator: {
-        tooltip: {
-          icons: [
-            {
-              id: 'visible',
-              position: TooltipIconPosition.Middle,
-              marginLeft: 8,
-              marginTop: 7,
-              marginRight: 0,
-              marginBottom: 0,
-              paddingLeft: 0,
-              paddingTop: 0,
-              paddingRight: 0,
-              paddingBottom: 0,
-              icon: '\ue903',
-              fontFamily: 'icomoon',
-              size: 14,
-              color: color,
-              activeColor: color,
-              backgroundColor: 'transparent',
-              activeBackgroundColor: 'rgba(22, 119, 255, 0.15)'
-            },
-            {
-              id: 'invisible',
-              position: TooltipIconPosition.Middle,
-              marginLeft: 8,
-              marginTop: 7,
-              marginRight: 0,
-              marginBottom: 0,
-              paddingLeft: 0,
-              paddingTop: 0,
-              paddingRight: 0,
-              paddingBottom: 0,
-              icon: '\ue901',
-              fontFamily: 'icomoon',
-              size: 14,
-              color: color,
-              activeColor: color,
-              backgroundColor: 'transparent',
-              activeBackgroundColor: 'rgba(22, 119, 255, 0.15)'
-            },
-            {
-              id: 'setting',
-              position: TooltipIconPosition.Middle,
-              marginLeft: 6,
-              marginTop: 7,
-              marginBottom: 0,
-              marginRight: 0,
-              paddingLeft: 0,
-              paddingTop: 0,
-              paddingRight: 0,
-              paddingBottom: 0,
-              icon: '\ue902',
-              fontFamily: 'icomoon',
-              size: 14,
-              color: color,
-              activeColor: color,
-              backgroundColor: 'transparent',
-              activeBackgroundColor: 'rgba(22, 119, 255, 0.15)'
-            },
-            {
-              id: 'close',
-              position: TooltipIconPosition.Middle,
-              marginLeft: 6,
-              marginTop: 7,
-              marginRight: 0,
-              marginBottom: 0,
-              paddingLeft: 0,
-              paddingTop: 0,
-              paddingRight: 0,
-              paddingBottom: 0,
-              icon: '\ue900',
-              fontFamily: 'icomoon',
-              size: 14,
-              color: color,
-              activeColor: color,
-              backgroundColor: 'transparent',
-              activeBackgroundColor: 'rgba(22, 119, 255, 0.15)'
-            }
-          ]
-        }
-      }
-    })
   })
 
   createEffect(() => {
@@ -474,10 +412,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           onMainIndicatorChange={data => {
             const newMainIndicators = [...mainIndicators()]
             if (data.added) {
-              createIndicator(widget, data.name, true, { id: 'candle_pane' })
+              createIndicator(data.name, true, 'candle_pane')
               newMainIndicators.push(data.name)
             } else {
-              widget?.removeIndicator('candle_pane', data.name)
+              widget?.removeIndicator({ paneId: 'candle_pane', name: data.name })
               newMainIndicators.splice(newMainIndicators.indexOf(data.name), 1)
             }
             setMainIndicators(newMainIndicators)
@@ -485,14 +423,14 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           onSubIndicatorChange={data => {
             const newSubIndicators = { ...subIndicators() }
             if (data.added) {
-              const paneId = createIndicator(widget, data.name)
+              const paneId = createIndicator(data.name)
               if (paneId) {
                 // @ts-expect-error
                 newSubIndicators[data.name] = paneId
               }
             } else {
               if (data.paneId) {
-                widget?.removeIndicator(data.paneId, data.name)
+                widget?.removeIndicator({ paneId: data.paneId, name: data.name })
                 // @ts-expect-error
                 delete newSubIndicators[data.name]
               }
@@ -540,7 +478,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           onClose={() => { setIndicatorSettingModalParams({ visible: false, indicatorName: '', paneId: '', calcParams: [] }) }}
           onConfirm={(params)=> {
             const modalParams = indicatorSettingModalParams()
-            widget?.overrideIndicator({ name: modalParams.indicatorName, calcParams: params }, modalParams.paneId)
+            widget?.overrideIndicator({ paneId: modalParams.paneId, name: modalParams.indicatorName, calcParams: params })
           }}
         />
       </Show>
