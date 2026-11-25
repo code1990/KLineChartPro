@@ -111,6 +111,15 @@ if (drawing) {
 ```
 
 设置或读取主图价格轴。`mode` 支持 `normal`、`percentage`、`logarithm`；`inverted` 反转价格轴；`locked` 仅禁止价格轴缩放/拖动，不会暂停数据、指标或时间轴。Workspace 导出会保存此状态；旧 Workspace 缺失该字段时安全回退到 normal、未反转、未锁定。
+
+### setChartEvents(events) / getChartEvents() / onChartEventClick(callback)
+```typescript
+(events: ChartEvent[]) => void
+() => ChartEvent[]
+(callback: ChartEventClickCallback) => () => void
+```
+
+设置或读取宿主提供的时间轴事件；每项需要稳定 `id`、epoch milliseconds `timestamp`、`idea` / `corporate_action` / `news` 类型和标题。点击标记时回调返回原始事件；返回的函数用于取消监听。无效或重复 ID 的事件逐项忽略。事件会保存到 Workspace，但 Pro 不抓取新闻、公司行为或其他外部数据。
 + `datafeed` 数据接入api实现
 
 ## 图表API

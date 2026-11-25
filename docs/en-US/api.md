@@ -111,6 +111,15 @@ Sets or reads the main chart type: `candlestick`, `bar`, `area`, `line`, `baseli
 ```
 
 Sets or reads the main price scale. `mode` supports `normal`, `percentage`, and `logarithm`; `inverted` reverses the price axis; `locked` only disables price-axis scaling and dragging—it does not pause data, indicators, or the time axis. Workspace export persists this state; older workspaces without it safely fall back to normal, non-inverted, unlocked.
+
+### setChartEvents(events) / getChartEvents() / onChartEventClick(callback)
+```typescript
+(events: ChartEvent[]) => void
+() => ChartEvent[]
+(callback: ChartEventClickCallback) => () => void
+```
+
+Sets or reads host-provided time-scale events. Each item needs a stable `id`, an epoch-milliseconds `timestamp`, an `idea`, `corporate_action`, or `news` type, and a title. Clicking a marker returns the original event; the returned function unsubscribes the callback. Invalid events and duplicate ids are ignored individually. Events are persisted in Workspace, but Pro never fetches news, corporate actions, or other external data.
 + `datafeed` Data access API implementation
 
 ## Chart API

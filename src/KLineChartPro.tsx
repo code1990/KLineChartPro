@@ -26,6 +26,7 @@ import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-ser
 import type { VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
 import type { PriceScaleOptions } from './price-scale'
+import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -55,6 +56,7 @@ export default class KLineChartPro implements ChartPro {
           styles={options.styles ?? {}}
           chartType={options.chartType ?? 'candlestick'}
           priceScale={options.priceScale ?? {}}
+          chartEvents={options.chartEvents ?? []}
           cssVariables={options.cssVariables ?? {}}
           watermark={options.watermark ?? (Logo as Node)}
           theme={options.theme ?? 'light'}
@@ -221,5 +223,17 @@ export default class KLineChartPro implements ChartPro {
 
   getPriceScale (): PriceScaleOptions {
     return this._chartApi!.getPriceScale()
+  }
+
+  setChartEvents (events: ChartEvent[]): void {
+    this._chartApi!.setChartEvents(events)
+  }
+
+  getChartEvents (): ChartEvent[] {
+    return this._chartApi!.getChartEvents()
+  }
+
+  onChartEventClick (callback: ChartEventClickCallback): () => void {
+    return this._chartApi!.onChartEventClick(callback)
   }
 }

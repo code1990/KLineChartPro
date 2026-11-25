@@ -29,6 +29,7 @@ import { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import { VisibleTimeRange } from './time-navigation'
 import { ChartType } from './chart-type'
 import { PriceScaleMode, PriceScaleOptions } from './price-scale'
+import { ChartEvent, ChartEventClickCallback, ChartEventType } from './chart-event'
 
 import './index.less'
 
@@ -41,5 +42,5 @@ export {
 }
 
 export type {
-  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, Workspace, ComparisonSeries, ComparisonSeriesOptions, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions
+  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, Workspace, ComparisonSeries, ComparisonSeriesOptions, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions, ChartEvent, ChartEventClickCallback, ChartEventType
 }

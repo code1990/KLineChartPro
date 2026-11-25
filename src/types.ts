@@ -21,6 +21,7 @@ import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-ser
 import type { VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
 import type { PriceScaleOptions } from './price-scale'
+import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 
 export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-primary-color' |
@@ -68,6 +69,7 @@ export interface ChartProOptions {
   styles?: DeepPartial<Styles>
   chartType?: ChartType
   priceScale?: Partial<PriceScaleOptions>
+  chartEvents?: ChartEvent[]
   cssVariables?: ProCssVariables
   watermark?: string | Node
   theme?: string
@@ -116,4 +118,7 @@ export interface ChartPro {
   getChartType(): ChartType
   setPriceScale(options: Partial<PriceScaleOptions>): void
   getPriceScale(): PriceScaleOptions
+  setChartEvents(events: ChartEvent[]): void
+  getChartEvents(): ChartEvent[]
+  onChartEventClick(callback: ChartEventClickCallback): () => void
 }

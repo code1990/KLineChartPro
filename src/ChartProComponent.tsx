@@ -40,6 +40,7 @@ import { createComparisonValues, type ComparisonSeries, type ComparisonSeriesOpt
 import { createVisibleTimeRange, getBarCountdown, type VisibleTimeRange } from './time-navigation'
 import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
 import { createPriceScale, type PriceScaleOptions } from './price-scale'
+import { createChartEvents, type ChartEvent, type ChartEventClickCallback } from './chart-event'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: ChartPro) => void
@@ -87,6 +88,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const [styles, setStyles] = createSignal(props.styles)
   const [chartType, setChartType] = createSignal<ChartType>(props.chartType)
   const [priceScale, setPriceScale] = createSignal<PriceScaleOptions>(createPriceScale(props.priceScale))
+  const [chartEvents, setChartEvents] = createSignal<ChartEvent[]>(createChartEvents(props.chartEvents))
   const [cssVariables, setCssVariables] = createSignal<ProCssVariables>(mergeProCssVariables({}, props.cssVariables))
   const [locale, setLocale] = createSignal(props.locale)
 
@@ -113,6 +115,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const [loadingVisible, setLoadingVisible] = createSignal(false)
 
   let comparison: (ComparisonSeries & { indicatorId: string, data: KLineData[] }) | null = null
+  const chartEventCallbacks = new Set<ChartEventClickCallback>()
+  const chartEventGroupId = '__pro_chart_events'
 
   const [indicatorSettingModalParams, setIndicatorSettingModalParams] = createSignal({
     visible: false, indicatorName: '', paneId: '', calcParams: [] as Array<any>
@@ -276,16 +280,25 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     widget?.overrideYAxis({ paneId: 'candle_pane', name: next.mode, reverse: next.inverted, scrollZoomEnabled: !next.locked })
   }
 
+  const updateChartEvents = (events: unknown): void => {
+    const next = createChartEvents(events)
+    setChartEvents(next)
+    widget?.removeOverlay({ groupId: chartEventGroupId })
+    next.forEach(event => {
+      widget?.createOverlay({ name: 'eventMarker', groupId: chartEventGroupId, paneId: 'candle_pane', lock: true, points: [{ timestamp: event.timestamp }], extendData: { text: event.title, color: event.color }, onClick: () => { chartEventCallbacks.forEach(callback => callback(event)) } })
+    })
+  }
+
   const isComparisonIndicator = (indicator: Indicator): boolean => indicator.id === comparison?.indicatorId
 
   const exportWorkspace = (): Workspace => {
     const chartStyles = (widget?.getStyles() ?? {}) as Styles
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: widget?.getOverlays().map(createWorkspaceOverlay).filter((overlay): overlay is NonNullable<typeof overlay> => overlay !== null) ?? [], priceScale: { ...priceScale() } }
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: widget?.getOverlays().filter(overlay => overlay.groupId !== chartEventGroupId).map(createWorkspaceOverlay).filter((overlay): overlay is NonNullable<typeof overlay> => overlay !== null) ?? [], priceScale: { ...priceScale() }, chartEvents: chartEvents().map(event => ({ ...event })) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
     if (!isWorkspace(workspace) || !widget) return false
-    clearComparison(); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updatePriceScale(workspace.priceScale ?? {}); updateCssVariables(workspace.cssVariables); setSymbol(workspace.symbol); setPeriod(workspace.period)
+    clearComparison(); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updatePriceScale(workspace.priceScale ?? {}); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); setSymbol(workspace.symbol); setPeriod(workspace.period)
     widget.removeIndicator(); widget.removeOverlay()
     workspace.indicators.forEach(template => {
       if (!isIndicatorTemplate(template)) return
@@ -345,7 +358,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     setChartType: updateChartType,
     getChartType: () => chartType(),
     setPriceScale: updatePriceScale,
-    getPriceScale: () => ({ ...priceScale() })
+    getPriceScale: () => ({ ...priceScale() }),
+    setChartEvents: updateChartEvents,
+    getChartEvents: () => chartEvents().map(event => ({ ...event })),
+    onChartEventClick: callback => {
+      chartEventCallbacks.add(callback)
+      return () => { chartEventCallbacks.delete(callback) }
+    }
   })
 
   const documentResize = () => {
@@ -464,6 +483,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     if (widget) {
       updateChartType(chartType())
       updatePriceScale(priceScale())
+      updateChartEvents(chartEvents())
       const watermarkContainer = widget.getDom('candle_pane', 'main')
       if (watermarkContainer) {
         let watermark = document.createElement('div')

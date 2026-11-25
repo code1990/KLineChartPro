@@ -3,6 +3,7 @@ import type { DeepPartial, Overlay, Point, Styles } from 'klinecharts'
 import type { IndicatorTemplate } from './indicator-template'
 import type { Period, ProCssVariables, SymbolInfo } from './types'
 import type { PriceScaleOptions } from './price-scale'
+import type { ChartEvent } from './chart-event'
 
 export interface WorkspaceOverlay {
   name: string
@@ -28,6 +29,7 @@ export interface Workspace {
   indicators: IndicatorTemplate[]
   overlays: WorkspaceOverlay[]
   priceScale?: PriceScaleOptions
+  chartEvents?: ChartEvent[]
 }
 
 export function createWorkspaceOverlay (overlay: Overlay): WorkspaceOverlay | null {
