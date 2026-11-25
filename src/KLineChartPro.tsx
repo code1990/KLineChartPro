@@ -20,6 +20,7 @@ import ChartProComponent from './ChartProComponent'
 
 import { SymbolInfo, Period, ChartPro, ChartProOptions } from './types'
 import type { IndicatorTemplate } from './indicator-template'
+import type { DrawingObject } from './drawing-object'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -136,5 +137,21 @@ export default class KLineChartPro implements ChartPro {
 
   applyIndicatorTemplate (template: IndicatorTemplate): boolean {
     return this._chartApi!.applyIndicatorTemplate(template)
+  }
+
+  getDrawingObjects (): DrawingObject[] {
+    return this._chartApi!.getDrawingObjects()
+  }
+
+  setDrawingObjectVisible (id: string, visible: boolean): boolean {
+    return this._chartApi!.setDrawingObjectVisible(id, visible)
+  }
+
+  setDrawingObjectLocked (id: string, lock: boolean): boolean {
+    return this._chartApi!.setDrawingObjectLocked(id, lock)
+  }
+
+  removeDrawingObject (id: string): boolean {
+    return this._chartApi!.removeDrawingObject(id)
   }
 }

@@ -119,5 +119,11 @@
   "log": "对数轴",
   "reverse_coordinate": "倒置坐标",
   "grid_show": "网格线显示",
-  "restore_default": "恢复默认"
+  "restore_default": "恢复默认",
+  "drawing_objects": "绘图对象",
+  "show": "显示",
+  "hide": "隐藏",
+  "lock": "锁定",
+  "unlock": "解锁",
+  "remove": "删除"
 }

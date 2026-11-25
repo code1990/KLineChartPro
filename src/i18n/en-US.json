@@ -112,5 +112,11 @@
   "log": "Log",
   "reverse_coordinate": "Reverse Coordinate",
   "grid_show": "Show Grids",
-  "restore_default": "Restore Defaults"
+  "restore_default": "Restore Defaults",
+  "drawing_objects": "Drawings",
+  "show": "Show",
+  "hide": "Hide",
+  "lock": "Lock",
+  "unlock": "Unlock",
+  "remove": "Remove"
 }

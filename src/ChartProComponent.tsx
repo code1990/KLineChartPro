@@ -26,13 +26,14 @@ import { SelectDataSourceItem, Loading } from './component'
 
 import {
   PeriodBar, DrawingBar, IndicatorModal, TimezoneModal, SettingModal,
-  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal
+  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal
 } from './widget'
 
 import { translateTimezone } from './widget/timezone-modal/data'
 
 import { SymbolInfo, Period, ChartProOptions, ChartPro } from './types'
 import { createIndicatorTemplate, isIndicatorTemplate, type IndicatorTemplate } from './indicator-template'
+import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './drawing-object'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: ChartPro) => void
@@ -95,6 +96,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const [screenshotUrl, setScreenshotUrl] = createSignal('')
 
   const [drawingBarVisible, setDrawingBarVisible] = createSignal(props.drawingBarVisible)
+  const [drawingObjectModalVisible, setDrawingObjectModalVisible] = createSignal(false)
+  const [drawingObjects, setDrawingObjects] = createSignal<DrawingObject[]>([])
 
   const [symbolSearchModalVisible, setSymbolSearchModalVisible] = createSignal(false)
 
@@ -116,6 +119,23 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         ]
       })
     }, isStack) ?? null
+  }
+
+  const refreshDrawingObjects = (): DrawingObject[] => {
+    const objects = widget?.getOverlays().map(createDrawingObject) ?? []
+    setDrawingObjects(objects)
+    return objects
+  }
+
+  const updateDrawingObject = (id: string, update: { visible?: boolean, lock?: boolean }): boolean => {
+    if (!isDrawingObjectId(id)) {
+      return false
+    }
+    widget?.overrideOverlay({ id, ...update })
+    const overlay = widget?.getOverlays({ id })[0]
+    return overlay !== undefined &&
+      (update.visible === undefined || overlay.visible === update.visible) &&
+      (update.lock === undefined || overlay.lock === update.lock)
   }
 
   props.ref({
@@ -143,7 +163,11 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         calcParams: template.calcParams,
         visible: template.visible
       }) === true
-    }
+    },
+    getDrawingObjects: (): DrawingObject[] => refreshDrawingObjects(),
+    setDrawingObjectVisible: (id: string, visible: boolean): boolean => updateDrawingObject(id, { visible }),
+    setDrawingObjectLocked: (id: string, lock: boolean): boolean => updateDrawingObject(id, { lock }),
+    removeDrawingObject: (id: string): boolean => isDrawingObjectId(id) && widget?.removeOverlay({ id }) === true
   })
 
   const documentResize = () => {
@@ -542,7 +566,26 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
             onModeChange={mode => { widget?.overrideOverlay({ mode: mode as OverlayMode }) }}
             onLockChange={lock => { widget?.overrideOverlay({ lock }) }}
             onVisibleChange={visible => { widget?.overrideOverlay({ visible }) }}
-            onRemoveClick={(groupId) => { widget?.removeOverlay({ groupId }) }}/>
+            onRemoveClick={(groupId) => { widget?.removeOverlay({ groupId }) }}
+            onManageClick={() => {
+              refreshDrawingObjects()
+              setDrawingObjectModalVisible(true)
+            }}/>
+        </Show>
+        <Show when={drawingObjectModalVisible()}>
+          <DrawingObjectModal
+            locale={props.locale}
+            objects={drawingObjects()}
+            onClose={() => { setDrawingObjectModalVisible(false) }}
+            onVisibleChange={(id, visible) => {
+              if (updateDrawingObject(id, { visible })) refreshDrawingObjects()
+            }}
+            onLockChange={(id, lock) => {
+              if (updateDrawingObject(id, { lock })) refreshDrawingObjects()
+            }}
+            onRemove={(id) => {
+              if (widget?.removeOverlay({ id })) refreshDrawingObjects()
+            }}/>
         </Show>
         <div
           ref={widgetRef}

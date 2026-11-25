@@ -15,6 +15,7 @@
 import type { KLineData, Styles, DeepPartial } from 'klinecharts'
 
 import type { IndicatorTemplate } from './indicator-template'
+import type { DrawingObject } from './drawing-object'
 
 export interface SymbolInfo {
   ticker: string
@@ -75,4 +76,8 @@ export interface ChartPro {
   getPeriod(): Period
   exportIndicatorTemplates(): IndicatorTemplate[]
   applyIndicatorTemplate(template: IndicatorTemplate): boolean
+  getDrawingObjects(): DrawingObject[]
+  setDrawingObjectVisible(id: string, visible: boolean): boolean
+  setDrawingObjectLocked(id: string, lock: boolean): boolean
+  removeDrawingObject(id: string): boolean
 }

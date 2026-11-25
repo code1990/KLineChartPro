@@ -1,0 +1,21 @@
+@import (reference) '../../base.less';
+
+.@{prefix-cls}-drawing-object-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 0;
+    border-bottom: solid 1px var(--klinecharts-pro-border-color);
+    button {
+      margin-left: 8px;
+      border: 0;
+      color: var(--klinecharts-pro-text-second-color);
+      background: transparent;
+      cursor: pointer;
+    }
+  }
+}

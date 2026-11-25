@@ -43,6 +43,22 @@ if (template) {
 ```
 
 首版不会自动创建缺失指标，也不保存模板；应用模板前请先通过 Pro 指标面板创建对应指标。
+
++ `getDrawingObjects()` 获取当前绘图对象的安全展示字段：`id`、`name`、`paneId`、`visible`、`lock`。
++ `setDrawingObjectVisible(id, visible)` 设置单个绘图对象的显示状态。
++ `setDrawingObjectLocked(id, lock)` 设置单个绘图对象的锁定状态。
++ `removeDrawingObject(id)` 删除单个绘图对象。后三个方法均返回操作是否成功。
+
+```ts
+const [drawing] = chart.getDrawingObjects()
+if (drawing) {
+  chart.setDrawingObjectVisible(drawing.id, false)
+  chart.setDrawingObjectLocked(drawing.id, true)
+  chart.removeDrawingObject(drawing.id)
+}
+```
+
+绘图栏的 `☷` 按钮可打开同样的对象列表。首版不包含对象复制、排序、右键菜单、撤销/重做或跨图表同步。
 + `datafeed` 数据接入api实现
 
 ## 图表API

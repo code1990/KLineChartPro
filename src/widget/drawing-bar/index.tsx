@@ -31,6 +31,7 @@ export interface DrawingBarProps {
   onLockChange: (lock: boolean) => void
   onVisibleChange: (visible: boolean) => void
   onRemoveClick: (groupId: string) => void
+  onManageClick: () => void
 }
 
 const GROUP_ID = 'drawing_tools'
@@ -115,6 +116,9 @@ const DrawingBar: Component<DrawingBarProps> = props => {
         ))
       }
       <span class="split-line"/>
+      <div class="item">
+        <span class="drawing-object-list" onClick={props.onManageClick}>☷</span>
+      </div>
       <div
         class="item"
         tabIndex={0}

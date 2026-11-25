@@ -43,6 +43,22 @@ if (template) {
 ```
 
 The first version does not create missing indicators or persist templates. Create the target indicator through the Pro indicator panel before applying a template.
+
++ `getDrawingObjects()` gets the safe display fields of the current drawings: `id`, `name`, `paneId`, `visible`, and `lock`.
++ `setDrawingObjectVisible(id, visible)` changes one drawing's visibility.
++ `setDrawingObjectLocked(id, lock)` changes one drawing's lock state.
++ `removeDrawingObject(id)` removes one drawing. The last three methods return whether the operation succeeded.
+
+```ts
+const [drawing] = chart.getDrawingObjects()
+if (drawing) {
+  chart.setDrawingObjectVisible(drawing.id, false)
+  chart.setDrawingObjectLocked(drawing.id, true)
+  chart.removeDrawingObject(drawing.id)
+}
+```
+
+The `☷` button in the drawing bar opens the same object list. The first version does not include copying, sorting, context menus, undo/redo, or cross-chart synchronization.
 + `datafeed` Data access API implementation
 
 ## Chart API
