@@ -13,7 +13,7 @@
  */
 
 import { Component, createEffect, For, createSignal } from 'solid-js'
-import { Styles, utils, DeepPartial } from 'klinecharts'
+import { utils, type Styles, type DeepPartial } from 'klinecharts'
 
 import lodashSet from 'lodash/set'
 
