@@ -20,10 +20,13 @@ const fibonacciExtension: OverlayTemplate = {
   needDefaultPointFigure: true,
   needDefaultXAxisFigure: true,
   needDefaultYAxisFigure: true,
-  createPointFigures: ({ coordinates, overlay, precision }) => {
+  createPointFigures: ({ chart, coordinates, overlay, yAxis }) => {
     const fbLines: LineAttrs[] = []
     const texts: TextAttrs[] = []
     if (coordinates.length > 2) {
+      const precision = yAxis?.isInCandle() ?? true
+        ? chart.getSymbol()?.pricePrecision ?? 2
+        : Math.max(0, ...chart.getIndicators({ paneId: overlay.paneId }).map(indicator => indicator.precision))
       const points = overlay.points
       // @ts-expect-error
       const valueDif = points[1].value - points[0].value
@@ -33,7 +36,7 @@ const fibonacciExtension: OverlayTemplate = {
       percents.forEach(percent => {
         const y = coordinates[2].y + yDif * percent
         // @ts-expect-error
-        const price = (points[2].value + valueDif * percent).toFixed(precision.price)
+        const price = (points[2].value + valueDif * percent).toFixed(precision)
         fbLines.push({ coordinates: [{ x: coordinates[1].x, y }, { x: coordinates[2].x, y }] })
         texts.push({
           x: textX,

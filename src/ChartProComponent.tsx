@@ -136,7 +136,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     widget?.resize()
   }
 
-  const adjustFromTo = (period: Period, toTimestamp: number, count: number) => {
+  const adjustFromTo = (period: Period, toTimestamp: number, count: number): [number, number] => {
     let to = toTimestamp
     let from = to
     switch (period.timespan) {
@@ -214,32 +214,32 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           switch (p.timespan) {
             case 'minute': {
               if (type === 'xAxis') {
-                return utils.formatDate({ dateTimeFormat, timestamp, template: 'HH:mm' })
+                return utils.formatDate(dateTimeFormat, timestamp, 'HH:mm')
               }
-              return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD HH:mm' })
+              return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD HH:mm')
             }
             case 'hour': {
               if (type === 'xAxis') {
-                return utils.formatDate({ dateTimeFormat, timestamp, template: 'MM-DD HH:mm' })
+                return utils.formatDate(dateTimeFormat, timestamp, 'MM-DD HH:mm')
               }
-              return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD HH:mm' })
+              return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD HH:mm')
             }
             case 'day':
-            case 'week': return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD' })
+            case 'week': return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD')
             case 'month': {
               if (type === 'xAxis') {
-                return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM' })
+                return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM')
               }
-              return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD' })
+              return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD')
             }
             case 'year': {
               if (type === 'xAxis') {
-                return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY' })
+                return utils.formatDate(dateTimeFormat, timestamp, 'YYYY')
               }
-              return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD' })
+              return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD')
             }
           }
-          return utils.formatDate({ dateTimeFormat, timestamp, template: 'YYYY-MM-DD HH:mm' })
+          return utils.formatDate(dateTimeFormat, timestamp, 'YYYY-MM-DD HH:mm')
         }
       }
     })
@@ -274,8 +274,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
             let from: number
             let to: number
             if (type === 'forward' && timestamp !== null) {
-              [to] = adjustFromTo(toDatafeedPeriod(period), timestamp, 1)
-              [from] = adjustFromTo(toDatafeedPeriod(period), to, 500)
+              const [previousTo] = adjustFromTo(toDatafeedPeriod(period), timestamp, 1)
+              const [previousFrom] = adjustFromTo(toDatafeedPeriod(period), previousTo, 500)
+              to = previousTo
+              from = previousFrom
             } else {
               [from, to] = adjustFromTo(toDatafeedPeriod(period), new Date().getTime(), 500)
             }
@@ -321,11 +323,11 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         const { paneId, indicator, feature } = data
         switch (feature.id) {
           case 'visible': {
-            widget?.overrideIndicator({ id: indicator.id, visible: true })
+            widget?.overrideIndicator({ id: indicator.id, name: indicator.name, visible: true })
             break
           }
           case 'invisible': {
-            widget?.overrideIndicator({ id: indicator.id, visible: false })
+            widget?.overrideIndicator({ id: indicator.id, name: indicator.name, visible: false })
             break
           }
           case 'setting': {
@@ -450,15 +452,23 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         <SettingModal
           locale={props.locale}
           currentStyles={utils.clone(widget!.getStyles())}
+          currentYAxisName={widget!.getYAxes({ paneId: 'candle_pane' })[0]?.name ?? 'normal'}
           onClose={() => { setSettingModalVisible(false) }}
           onChange={style => {
             widget?.setStyles(style)
+          }}
+          onYAxisNameChange={name => {
+            widget?.overrideYAxis({ paneId: 'candle_pane', name })
           }}
           onRestoreDefault={(options: SelectDataSourceItem[]) => {
             const style = {}
             options.forEach(option => {
               const key = option.key
-              lodashSet(style, key, utils.formatValue(widgetDefaultStyles(), key))
+              if (key === 'yAxis.type') {
+                widget?.overrideYAxis({ paneId: 'candle_pane', name: 'normal' })
+              } else {
+                lodashSet(style, key, utils.formatValue(widgetDefaultStyles(), key))
+              }
             })
             widget?.setStyles(style)
           }}

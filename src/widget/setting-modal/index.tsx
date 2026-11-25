@@ -26,13 +26,16 @@ import { getOptions } from './data'
 export interface SettingModalProps {
   locale: string
   currentStyles: Styles
+  currentYAxisName: string
   onClose: () => void
   onChange: (style: DeepPartial<Styles>) => void
+  onYAxisNameChange: (name: string) => void
   onRestoreDefault: (options: SelectDataSourceItem[]) => void
 }
 
 const SettingModal: Component<SettingModalProps> = props => {
   const [styles, setStyles] = createSignal(props.currentStyles)
+  const [yAxisName, setYAxisName] = createSignal(props.currentYAxisName)
   const [options, setOptions] = createSignal(getOptions(props.locale))
 
   createEffect(() => {
@@ -40,6 +43,11 @@ const SettingModal: Component<SettingModalProps> = props => {
   })
 
   const update = (option: SelectDataSourceItem, newValue: any) => {
+    if (option.key === 'yAxis.type') {
+      setYAxisName(newValue === 'log' ? 'logarithm' : newValue)
+      props.onYAxisNameChange(newValue === 'log' ? 'logarithm' : newValue)
+      return
+    }
     const style = {}
     lodashSet(style, option.key, newValue)
     const ss = utils.clone(styles())
@@ -57,6 +65,7 @@ const SettingModal: Component<SettingModalProps> = props => {
         {
           children: i18n('restore_default', props.locale),
           onClick: () => {
+            setYAxisName('normal')
             props.onRestoreDefault(options())
             props.onClose()
           }
@@ -69,7 +78,7 @@ const SettingModal: Component<SettingModalProps> = props => {
           {
             option => {
               let component
-              const value = utils.formatValue(styles(), option.key)
+              const value = option.key === 'yAxis.type' ? yAxisName() : utils.formatValue(styles(), option.key)
               switch (option.component) {
                 case 'select': {
                   component = (

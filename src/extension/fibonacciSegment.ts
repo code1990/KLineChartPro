@@ -20,10 +20,13 @@ const fibonacciSegment: OverlayTemplate = {
   needDefaultPointFigure: true,
   needDefaultXAxisFigure: true,
   needDefaultYAxisFigure: true,
-  createPointFigures: ({ coordinates, overlay, precision }) => {
+  createPointFigures: ({ chart, coordinates, overlay, yAxis }) => {
     const lines: LineAttrs[] = []
     const texts: TextAttrs[] = []
     if (coordinates.length > 1) {
+      const precision = yAxis?.isInCandle() ?? true
+        ? chart.getSymbol()?.pricePrecision ?? 2
+        : Math.max(0, ...chart.getIndicators({ paneId: overlay.paneId }).map(indicator => indicator.precision))
       const textX = coordinates[1].x > coordinates[0].x ? coordinates[0].x : coordinates[1].x
       const percents = [1, 0.786, 0.618, 0.5, 0.382, 0.236, 0]
       const yDif = coordinates[0].y - coordinates[1].y
@@ -33,7 +36,7 @@ const fibonacciSegment: OverlayTemplate = {
       percents.forEach(percent => {
         const y = coordinates[1].y + yDif * percent
         // @ts-expect-error
-        const price = (points[1].value + valueDif * percent).toFixed(precision.price)
+        const price = (points[1].value + valueDif * percent).toFixed(precision)
         lines.push({ coordinates: [{ x: coordinates[0].x, y }, { x: coordinates[1].x, y }] })
         texts.push({
           x: textX,
