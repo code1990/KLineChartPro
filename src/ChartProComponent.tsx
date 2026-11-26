@@ -26,7 +26,7 @@ import { SelectDataSourceItem, Loading } from './component'
 
 import {
   PeriodBar, DrawingBar, IndicatorModal, TimezoneModal, SettingModal,
-  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu
+  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu, DateRangeModal
 } from './widget'
 
 import { translateTimezone } from './widget/timezone-modal/data'
@@ -37,7 +37,7 @@ import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './dr
 import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
 import { createWorkspaceOverlay, isWorkspace, type Workspace, type WorkspaceOverlay } from './workspace'
 import { createComparisonValues, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
-import { createVisibleTimeRange, getBarCountdown, type VisibleTimeRange } from './time-navigation'
+import { createVisibleTimeRange, getBarCountdown, isDateRange, type DateRange, type VisibleTimeRange } from './time-navigation'
 import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
 import { createAxisPriceScale, createPriceScale, type AxisPriceScale, type PriceScaleOptions } from './price-scale'
 import { createChartEvents, type ChartEvent, type ChartEventClickCallback } from './chart-event'
@@ -117,12 +117,15 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const [drawingContextMenu, setDrawingContextMenu] = createSignal<{ object: DrawingObject, x: number, y: number } | null>(null)
 
   const [symbolSearchModalVisible, setSymbolSearchModalVisible] = createSignal(false)
+  const [dateRangeModalVisible, setDateRangeModalVisible] = createSignal(false)
 
   const [loadingVisible, setLoadingVisible] = createSignal(false)
 
   let comparison: (ComparisonSeries & { indicatorId: string, data: KLineData[] }) | null = null
   const chartEventCallbacks = new Set<ChartEventClickCallback>()
   const chartEventGroupId = '__pro_chart_events'
+  let requestedDateRange: DateRange | null = null
+  let resolveDateRange: ((success: boolean) => void) | null = null
 
   const [indicatorSettingModalParams, setIndicatorSettingModalParams] = createSignal({
     visible: false, indicatorName: '', paneId: '', calcParams: [] as Array<any>
@@ -325,6 +328,21 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     return true
   }
 
+  const setDateRange = (range: DateRange): Promise<boolean> => {
+    if (!isDateRange(range) || !widget) return Promise.resolve(false)
+    const data = widget.getDataList()
+    if (data.length > 0 && data[0].timestamp <= range.from && data[data.length - 1].timestamp >= range.to) {
+      widget.scrollToTimestamp(range.from)
+      return Promise.resolve(true)
+    }
+    resolveDateRange?.(false)
+    requestedDateRange = { ...range }
+    return new Promise(resolve => {
+      resolveDateRange = resolve
+      widget?.resetData()
+    })
+  }
+
   const getCurrentBarCountdown = async (): Promise<number | null> => {
     try {
       const closeTime = await props.datafeed.getBarCloseTime?.(symbol(), period())
@@ -453,6 +471,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     removeComparison,
     getVisibleTimeRange,
     goToDate,
+    setDateRange,
     getBarCountdown: getCurrentBarCountdown,
     setChartType: updateChartType,
     getChartType: () => chartType(),
@@ -610,13 +629,17 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       const dataLoader: DataLoader = {
         getBars: async ({ type, timestamp, symbol, period, callback }) => {
           const requestId = ++dataRequestId
+          const dateRangeRequest = type === 'init' && requestedDateRange !== null
           if (type === 'init') {
             setLoadingVisible(true)
           }
           try {
             let from: number
             let to: number
-            if (type === 'forward' && timestamp !== null) {
+            if (type === 'init' && requestedDateRange !== null) {
+              from = requestedDateRange.from
+              to = requestedDateRange.to
+            } else if (type === 'forward' && timestamp !== null) {
               const [previousTo] = adjustFromTo(toDatafeedPeriod(period), timestamp, 1)
               const [previousFrom] = adjustFromTo(toDatafeedPeriod(period), previousTo, 500)
               to = previousTo
@@ -626,11 +649,23 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
             }
             const data = await props.datafeed.getHistoryKLineData(symbol as unknown as SymbolInfo, toDatafeedPeriod(period), from, to)
             if (requestId === dataRequestId) {
-              callback(data, { forward: type !== 'backward' && data.length > 0, backward: false })
+              callback(data, { forward: !dateRangeRequest && type !== 'backward' && data.length > 0, backward: false })
+              if (type === 'init' && requestedDateRange !== null) {
+                const request = requestedDateRange
+                requestedDateRange = null
+                if (data.length > 0) widget?.scrollToTimestamp(request.from)
+                resolveDateRange?.(data.length > 0)
+                resolveDateRange = null
+              }
             }
           } catch (_) {
             if (requestId === dataRequestId) {
               callback([], { forward: false, backward: false })
+              if (type === 'init' && requestedDateRange !== null) {
+                requestedDateRange = null
+                resolveDateRange?.(false)
+                resolveDateRange = null
+              }
             }
           } finally {
             if (requestId === dataRequestId && type === 'init') {
@@ -763,6 +798,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           onSymbolSelected={updateSymbol}
           onClose={() => { setSymbolSearchModalVisible(false) }}/>
       </Show>
+      <Show when={dateRangeModalVisible()}>
+        <DateRangeModal
+          locale={props.locale}
+          visibleRange={getVisibleTimeRange()}
+          onClose={() => { setDateRangeModalVisible(false) }}
+          onSubmit={setDateRange}/>
+      </Show>
       <Show when={indicatorModalVisible()}>
         <IndicatorModal
           locale={props.locale}
@@ -862,6 +904,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         }}
         onSymbolClick={() => { setSymbolSearchModalVisible(!symbolSearchModalVisible()) }}
         onPeriodChange={updatePeriod}
+        onDateRangeClick={() => { setDateRangeModalVisible(true) }}
         onIndicatorClick={() => { setIndicatorModalVisible((visible => !visible)) }}
         onTimezoneClick={() => { setTimezoneModalVisible((visible => !visible)) }}
         onSettingClick={() => { setSettingModalVisible((visible => !visible)) }}

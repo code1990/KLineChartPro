@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { createVisibleTimeRange, getBarCountdown } from './time-navigation'
+import { createVisibleTimeRange, getBarCountdown, isDateRange } from './time-navigation'
 
 describe('time navigation', () => {
   it('maps the visible index range to timestamps', () => {
@@ -13,5 +13,11 @@ describe('time navigation', () => {
     expect(getBarCountdown(1500, 1000)).toBe(500)
     expect(getBarCountdown(500, 1000)).toBe(0)
     expect(getBarCountdown(null, 1000)).toBeNull()
+  })
+
+  it('accepts finite ordered date ranges only', () => {
+    expect(isDateRange({ from: 10, to: 10 })).toBe(true)
+    expect(isDateRange({ from: 20, to: 10 })).toBe(false)
+    expect(isDateRange({ from: '10', to: 20 })).toBe(false)
   })
 })

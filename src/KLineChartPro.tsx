@@ -23,7 +23,7 @@ import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
 import type { Workspace, WorkspaceOverlay } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
-import type { VisibleTimeRange } from './time-navigation'
+import type { DateRange, VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
@@ -233,6 +233,10 @@ export default class KLineChartPro implements ChartPro {
 
   goToDate (timestamp: number): boolean {
     return this._chartApi!.goToDate(timestamp)
+  }
+
+  setDateRange (range: DateRange): Promise<boolean> {
+    return this._chartApi!.setDateRange(range)
   }
 
   getBarCountdown (): Promise<number | null> {

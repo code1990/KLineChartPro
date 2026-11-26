@@ -18,7 +18,7 @@ import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
 import type { Workspace, WorkspaceOverlay } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
-import type { VisibleTimeRange } from './time-navigation'
+import type { DateRange, VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
@@ -120,6 +120,7 @@ export interface ChartPro {
   removeComparison(): boolean
   getVisibleTimeRange(): VisibleTimeRange | null
   goToDate(timestamp: number): boolean
+  setDateRange(range: DateRange): Promise<boolean>
   getBarCountdown(): Promise<number | null>
   setChartType(type: ChartType): void
   getChartType(): ChartType

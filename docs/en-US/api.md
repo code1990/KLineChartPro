@@ -96,6 +96,12 @@ Gets, shows/hides, or removes the current comparison. The first version supports
 ```
 Gets the timestamps of the first and last visible bars, or moves to the nearest loaded bar for a timestamp. Navigation returns `false` for empty data or an invalid timestamp.
 
+### setDateRange({ from, to })
+```typescript
+(range: DateRange) => Promise<boolean>
+```
+Loads and navigates to an explicit epoch-millisecond range. It only navigates when the range is already loaded; otherwise it reloads through the existing `Datafeed.getHistoryKLineData()` and public core `resetData()` path. Invalid ranges, empty data, and datafeed failures return `false`; it never infers a trading calendar or closed dates.
+
 ### getBarCountdown()
 ```typescript
 () => Promise<number | null>

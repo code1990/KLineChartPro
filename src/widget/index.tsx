@@ -22,9 +22,10 @@ import IndicatorSettingModal from './indicator-setting-modal'
 import SymbolSearchModal from './symbol-search-modal'
 import DrawingObjectModal from './drawing-object-modal'
 import DrawingContextMenu from './drawing-context-menu'
+import DateRangeModal from './date-range-modal'
 
 export {
   PeriodBar, DrawingBar, IndicatorModal,
   TimezoneModal, SettingModal, ScreenshotModal,
-  IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu
+  IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu, DateRangeModal
 }

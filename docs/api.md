@@ -96,6 +96,12 @@ if (drawing) {
 ```
 获取当前可见的首尾 bar 时间戳，或定位到已加载数据中最接近的时间点。空数据或无效 timestamp 时跳转返回 `false`。
 
+### setDateRange({ from, to })
+```typescript
+(range: DateRange) => Promise<boolean>
+```
+按 epoch 毫秒加载并定位一个明确的日期范围。范围已经在内存中时仅定位；否则通过既有 `Datafeed.getHistoryKLineData()` 和核心公开 `resetData()` 重载。无效范围、空数据或数据源失败返回 `false`；不会推断交易日历或休市日。
+
 ### getBarCountdown()
 ```typescript
 () => Promise<number | null>

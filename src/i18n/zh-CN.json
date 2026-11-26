@@ -10,6 +10,12 @@
   "save": "保存",
   "confirm": "确定",
   "cancel": "取消",
+  "date_range": "日期范围",
+  "from": "开始",
+  "to": "结束",
+  "loading": "加载中",
+  "invalid_date_range": "日期范围无效或无可用数据",
+  "epoch_milliseconds": "请输入 epoch 毫秒时间戳",
 
   "ma": "MA(移动平均线)",
   "ema": "EMA(指数平滑移动平均线)",
