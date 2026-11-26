@@ -41,7 +41,7 @@ import { createVisibleTimeRange, getBarCountdown, isDateRange, type DateRange, t
 import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
 import { createAxisPriceScale, createPriceScale, type AxisPriceScale, type PriceScaleOptions } from './price-scale'
 import { createChartEvents, type ChartEvent, type ChartEventClickCallback } from './chart-event'
-import { createAlertRules, createReplayConfig, createReplayData, getAlertEvents, type AlertEvent, type AlertRule, type ReplayConfig, type ReplayState } from './replay-alert'
+import { createAlertRules, createReplayConfig, createReplayData, getAlertEvents, getReplayCursor, type AlertEvent, type AlertRule, type ReplayConfig, type ReplayState } from './replay-alert'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: Omit<ChartPro, 'destroy'>) => void
@@ -388,6 +388,18 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     return true
   }
 
+  const seekReplay = (timestamp: number): boolean => {
+    const state = replayState()
+    if (!widget || replayData === null || state.config === null || !['paused', 'ended'].includes(state.status)) return false
+    const cursor = getReplayCursor(replayData, timestamp)
+    if (cursor === -1) return false
+    clearReplayTimer()
+    previousAlertClose = replayData[cursor]?.close ?? null
+    setReplayState(current => ({ ...current, status: 'paused', cursor }))
+    widget.resetData()
+    return true
+  }
+
   const startReplay = async (value: ReplayConfig): Promise<boolean> => {
     const config = createReplayConfig(value)
     if (config === null || !widget) return false
@@ -397,7 +409,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       if (data.length === 0) return false
       replayData = data
       const requestedCursor = config.cursor
-      const cursor = requestedCursor === undefined ? 0 : Math.max(0, data.findIndex(item => item.timestamp >= requestedCursor))
+      const foundCursor = requestedCursor === undefined ? 0 : getReplayCursor(data, requestedCursor)
+      const cursor = foundCursor === -1 ? data.length - 1 : foundCursor
       previousAlertClose = data[cursor]?.close ?? null
       setReplayState({ status: 'paused', config: { ...config, cursor: data[cursor]!.timestamp }, cursor })
       widget.resetData()
@@ -557,6 +570,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     startReplay,
     playReplay,
     pauseReplay,
+    seekReplay,
     stopReplay,
     getReplayState: () => {
       const state = replayState()

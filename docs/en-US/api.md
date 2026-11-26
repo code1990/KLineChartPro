@@ -102,15 +102,16 @@ Gets the timestamps of the first and last visible bars, or moves to the nearest 
 ```
 Loads and navigates to an explicit epoch-millisecond range. It only navigates when the range is already loaded; otherwise it reloads through the existing `Datafeed.getHistoryKLineData()` and public core `resetData()` path. Invalid ranges, empty data, and datafeed failures return `false`; it never infers a trading calendar or closed dates.
 
-### startReplay(config) / playReplay() / pauseReplay() / stopReplay() / getReplayState()
+### startReplay(config) / playReplay() / pauseReplay() / seekReplay(timestamp) / stopReplay() / getReplayState()
 ```typescript
 (config: ReplayConfig) => Promise<boolean>
 () => boolean
 () => boolean
+(timestamp: number) => boolean
 () => void
 () => ReplayState
 ```
-Runs a local cached replay from a finite Datafeed history range. It starts `paused`, advances one bar at a time at `speed`, and ends in `ended`; stopping clears the cache and restores the regular live subscription. No live bar is subscribed while replay is active. Workspace stores only config and cursor and always restores `paused`, without automatically loading or playing.
+Runs a local cached replay from a finite Datafeed history range. It starts `paused`, advances one bar at a time at `speed`, and ends in `ended`; stopping clears the cache and restores the regular live subscription. No live bar is subscribed while replay is active. `seekReplay` is available only while `paused` or `ended`, seeks to the first cached bar not earlier than the timestamp, and keeps the replay paused; it does not emit alerts or clear alert deduplication. Workspace stores only config and cursor and always restores `paused`, without automatically loading or playing.
 
 ### setAlertRules(rules) / getAlertRules() / onAlert(callback)
 ```typescript

@@ -125,6 +125,7 @@ export interface ChartPro {
   startReplay(config: ReplayConfig): Promise<boolean>
   playReplay(): boolean
   pauseReplay(): boolean
+  seekReplay(timestamp: number): boolean
   stopReplay(): void
   getReplayState(): ReplayState
   setAlertRules(rules: AlertRule[]): void

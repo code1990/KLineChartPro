@@ -243,6 +243,7 @@ export default class KLineChartPro implements ChartPro {
   startReplay (config: ReplayConfig): Promise<boolean> { return this._chartApi!.startReplay(config) }
   playReplay (): boolean { return this._chartApi!.playReplay() }
   pauseReplay (): boolean { return this._chartApi!.pauseReplay() }
+  seekReplay (timestamp: number): boolean { return this._chartApi!.seekReplay(timestamp) }
   stopReplay (): void { this._chartApi!.stopReplay() }
   getReplayState (): ReplayState { return this._chartApi!.getReplayState() }
   setAlertRules (rules: AlertRule[]): void { this._chartApi!.setAlertRules(rules) }

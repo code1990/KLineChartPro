@@ -56,6 +56,10 @@ export function createReplayData (value: KLineData[]): KLineData[] {
   return value.filter(data => Number.isFinite(data.timestamp)).sort((left, right) => left.timestamp - right.timestamp)
 }
 
+export function getReplayCursor (data: Array<Pick<KLineData, 'timestamp'>>, timestamp: number): number {
+  return Number.isFinite(timestamp) ? data.findIndex(item => item.timestamp >= timestamp) : -1
+}
+
 export function getAlertEvents (rules: AlertRule[], previous: number | null, data: KLineData, triggered: Set<string>): AlertEvent[] {
   if (previous === null || !Number.isFinite(data.close)) return []
   return rules.flatMap(rule => {

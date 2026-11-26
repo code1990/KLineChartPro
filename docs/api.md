@@ -102,15 +102,16 @@ if (drawing) {
 ```
 按 epoch 毫秒加载并定位一个明确的日期范围。范围已经在内存中时仅定位；否则通过既有 `Datafeed.getHistoryKLineData()` 和核心公开 `resetData()` 重载。无效范围、空数据或数据源失败返回 `false`；不会推断交易日历或休市日。
 
-### startReplay(config) / playReplay() / pauseReplay() / stopReplay() / getReplayState()
+### startReplay(config) / playReplay() / pauseReplay() / seekReplay(timestamp) / stopReplay() / getReplayState()
 ```typescript
 (config: ReplayConfig) => Promise<boolean>
 () => boolean
 () => boolean
+(timestamp: number) => boolean
 () => void
 () => ReplayState
 ```
-以 Datafeed 返回的有限历史范围做本地缓存回放。开始后停在 `paused`，播放按 `speed` 逐根推进，完成后为 `ended`；停止会清缓存并恢复普通实时订阅。回放期间不注册实时 bar。Workspace 只保存配置和 cursor，导入后始终为 `paused`，不会自动请求或播放。
+以 Datafeed 返回的有限历史范围做本地缓存回放。开始后停在 `paused`，播放按 `speed` 逐根推进，完成后为 `ended`；停止会清缓存并恢复普通实时订阅。回放期间不注册实时 bar。`seekReplay` 仅在 `paused` 或 `ended` 时定位到不早于目标时间的第一根缓存 bar，并保持暂停；它不触发告警，也不清除告警去重记录。Workspace 只保存配置和 cursor，导入后始终为 `paused`，不会自动请求或播放。
 
 ### setAlertRules(rules) / getAlertRules() / onAlert(callback)
 ```typescript
