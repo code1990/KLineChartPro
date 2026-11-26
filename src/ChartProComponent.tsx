@@ -16,7 +16,7 @@ import { createSignal, createEffect, onMount, Show, onCleanup, startTransition, 
 
 import {
   init, dispose, utils, type Nullable, type Chart, type OverlayMode, type Styles,
-  registerIndicator, type DataLoader, type Indicator, type IndicatorTemplate as CoreIndicatorTemplate, type KLineData
+  registerIndicator, type DataLoader, type Indicator, type IndicatorTemplate as CoreIndicatorTemplate, type KLineData, type OverlayCreate, type OverlayEvent
 } from 'klinecharts'
 
 import lodashSet from 'lodash/set'
@@ -26,7 +26,7 @@ import { SelectDataSourceItem, Loading } from './component'
 
 import {
   PeriodBar, DrawingBar, IndicatorModal, TimezoneModal, SettingModal,
-  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal
+  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu
 } from './widget'
 
 import { translateTimezone } from './widget/timezone-modal/data'
@@ -112,6 +112,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const [drawingBarVisible, setDrawingBarVisible] = createSignal(props.drawingBarVisible)
   const [drawingObjectModalVisible, setDrawingObjectModalVisible] = createSignal(false)
   const [drawingObjects, setDrawingObjects] = createSignal<DrawingObject[]>([])
+  const [drawingContextMenu, setDrawingContextMenu] = createSignal<{ object: DrawingObject, x: number, y: number } | null>(null)
 
   const [symbolSearchModalVisible, setSymbolSearchModalVisible] = createSignal(false)
 
@@ -146,6 +147,23 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     const objects = widget?.getOverlays().map(createDrawingObject) ?? []
     setDrawingObjects(objects)
     return objects
+  }
+
+  const openDrawingContextMenu = (id: string, event: OverlayEvent<unknown>): void => {
+    const overlay = widget?.getOverlays({ id })[0]
+    const content = widgetRef?.closest('.klinecharts-pro-content')
+    if (!overlay || !content || event.pageX === undefined || event.pageY === undefined) return
+    event.preventDefault?.()
+    const bounding = content.getBoundingClientRect()
+    setDrawingContextMenu({
+      object: createDrawingObject(overlay),
+      x: event.pageX - bounding.left - window.scrollX,
+      y: event.pageY - bounding.top - window.scrollY
+    })
+  }
+
+  const createDrawingOverlay = (overlay: OverlayCreate): void => {
+    widget?.createOverlay({ ...overlay, onRightClick: event => openDrawingContextMenu(event.overlay.id, event) })
   }
 
   const updateDrawingObject = (id: string, update: { visible?: boolean, lock?: boolean }): boolean => {
@@ -315,7 +333,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     const indicators = widget.getIndicators()
     setMainIndicators(indicators.filter(indicator => indicator.paneId === 'candle_pane').map(indicator => indicator.name))
     setSubIndicators(Object.fromEntries(indicators.filter(indicator => indicator.paneId !== 'candle_pane').map(indicator => [indicator.name, indicator.paneId])))
-    workspace.overlays.forEach(overlay => { if (typeof overlay?.name === 'string' && Array.isArray(overlay.points)) widget?.createOverlay(overlay) })
+    workspace.overlays.forEach(overlay => { if (typeof overlay?.name === 'string' && Array.isArray(overlay.points)) createDrawingOverlay(overlay) })
     refreshDrawingObjects()
     return true
   }
@@ -775,7 +793,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         <Show when={drawingBarVisible()}>
           <DrawingBar
             locale={props.locale}
-            onDrawingItemClick={overlay => { widget?.createOverlay(overlay) }}
+            onDrawingItemClick={createDrawingOverlay}
             onModeChange={mode => { widget?.overrideOverlay({ mode: mode as OverlayMode }) }}
             onLockChange={lock => { widget?.overrideOverlay({ lock }) }}
             onVisibleChange={visible => { widget?.overrideOverlay({ visible }) }}
@@ -799,6 +817,25 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
             onRemove={(id) => {
               if (removeDrawingObject(id)) refreshDrawingObjects()
             }}/>
+        </Show>
+        <Show when={drawingContextMenu()} keyed>
+          {menu => (
+            <DrawingContextMenu
+              locale={props.locale}
+              object={menu.object}
+              x={menu.x}
+              y={menu.y}
+              onClose={() => setDrawingContextMenu(null)}
+              onVisibleChange={visible => {
+                if (updateDrawingObject(menu.object.id, { visible })) refreshDrawingObjects()
+              }}
+              onLockChange={lock => {
+                if (updateDrawingObject(menu.object.id, { lock })) refreshDrawingObjects()
+              }}
+              onRemove={() => {
+                if (removeDrawingObject(menu.object.id)) refreshDrawingObjects()
+              }}/>
+          )}
         </Show>
         <div
           ref={widgetRef}

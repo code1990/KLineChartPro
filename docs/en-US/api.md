@@ -60,7 +60,7 @@ if (drawing) {
 }
 ```
 
-The `☷` button in the drawing bar opens the same object list. The first version does not include copying, sorting, context menus, undo/redo, or cross-chart synchronization.
+The `☷` button in the drawing bar opens the same object list. Right-click a completed, unlocked drawing to show a menu for show/hide, lock/unlock, or remove. Unlock a locked drawing from the object list. Copying, sorting, undo/redo, and cross-chart synchronization are not included.
 
 ### exportWorkspace()
 ```typescript
