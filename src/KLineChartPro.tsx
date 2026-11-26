@@ -25,7 +25,7 @@ import type { Workspace } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import type { VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
-import type { PriceScaleOptions } from './price-scale'
+import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 
 const Logo = (
@@ -233,6 +233,14 @@ export default class KLineChartPro implements ChartPro {
 
   getPriceScale (): PriceScaleOptions {
     return this._chartApi!.getPriceScale()
+  }
+
+  getPriceScales (): AxisPriceScale[] {
+    return this._chartApi!.getPriceScales()
+  }
+
+  setAxisPriceScale (target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>): boolean {
+    return this._chartApi!.setAxisPriceScale(target, options)
   }
 
   setChartEvents (events: ChartEvent[]): void {

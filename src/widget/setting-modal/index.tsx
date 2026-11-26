@@ -12,7 +12,7 @@
  * limitations under the License.
  */
 
-import { Component, createEffect, For, createSignal } from 'solid-js'
+import { Component, createEffect, For, createSignal, Show } from 'solid-js'
 import { utils, type Styles, type DeepPartial } from 'klinecharts'
 
 import lodashSet from 'lodash/set'
@@ -22,32 +22,36 @@ import type { SelectDataSourceItem } from '../../component'
 
 import i18n from '../../i18n'
 import { getOptions } from './data'
-import type { PriceScaleOptions } from '../../price-scale'
+import type { AxisPriceScale, PriceScaleOptions } from '../../price-scale'
 
 export interface SettingModalProps {
   locale: string
   currentStyles: Styles
-  currentPriceScale: PriceScaleOptions
+  priceScales: AxisPriceScale[]
   onClose: () => void
   onChange: (style: DeepPartial<Styles>) => void
-  onPriceScaleChange: (options: Partial<PriceScaleOptions>) => void
+  onPriceScaleChange: (target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>) => void
   onRestoreDefault: (options: SelectDataSourceItem[]) => void
 }
 
 const SettingModal: Component<SettingModalProps> = props => {
   const [styles, setStyles] = createSignal(props.currentStyles)
-  const [priceScale, setPriceScale] = createSignal(props.currentPriceScale)
+  const [axisKey, setAxisKey] = createSignal(props.priceScales[0] ? `${props.priceScales[0].paneId}:${props.priceScales[0].axisId}` : '')
+  const [priceScale, setPriceScale] = createSignal<PriceScaleOptions>(props.priceScales[0] ?? { mode: 'normal', inverted: false, locked: false })
   const [options, setOptions] = createSignal(getOptions(props.locale))
 
   createEffect(() => {
     setOptions(getOptions(props.locale))
   })
 
+  const currentAxis = (): AxisPriceScale | undefined => props.priceScales.find(axis => `${axis.paneId}:${axis.axisId}` === axisKey())
+
   const update = (option: SelectDataSourceItem, newValue: any) => {
     if (option.key === 'yAxis.type' || option.key === 'yAxis.reverse' || option.key === 'yAxis.locked') {
       const patch = option.key === 'yAxis.type' ? { mode: newValue } : option.key === 'yAxis.reverse' ? { inverted: newValue } : { locked: newValue }
       setPriceScale(current => ({ ...current, ...patch }))
-      props.onPriceScaleChange(patch)
+      const axis = currentAxis()
+      if (axis) props.onPriceScaleChange(axis, patch)
       return
     }
     const style = {}
@@ -76,6 +80,18 @@ const SettingModal: Component<SettingModalProps> = props => {
       onClose={props.onClose}>
       <div
         class="klinecharts-pro-setting-modal-content">
+        <Show when={props.priceScales.length > 1}>
+          <span>Axis</span>
+          <Select
+            style={{ width: '240px' }}
+            value={currentAxis() ? `${currentAxis()!.paneId} / ${currentAxis()!.axisId}` : ''}
+            dataSource={props.priceScales.map(axis => ({ key: `${axis.paneId}:${axis.axisId}`, text: `${axis.paneId} / ${axis.axisId}` }))}
+            onSelected={data => {
+              const key = (data as SelectDataSourceItem).key
+              const axis = props.priceScales.find(item => `${item.paneId}:${item.axisId}` === key)
+              if (axis) { setAxisKey(key); setPriceScale(axis) }
+            }}/>
+        </Show>
         <For each={options()}>
           {
             option => {

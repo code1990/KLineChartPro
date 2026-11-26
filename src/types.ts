@@ -20,7 +20,7 @@ import type { Workspace } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import type { VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
-import type { PriceScaleOptions } from './price-scale'
+import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 
 export type ProCssVariables = Partial<Record<
@@ -120,6 +120,8 @@ export interface ChartPro {
   getChartType(): ChartType
   setPriceScale(options: Partial<PriceScaleOptions>): void
   getPriceScale(): PriceScaleOptions
+  getPriceScales(): AxisPriceScale[]
+  setAxisPriceScale(target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>): boolean
   setChartEvents(events: ChartEvent[]): void
   getChartEvents(): ChartEvent[]
   onChartEventClick(callback: ChartEventClickCallback): () => void

@@ -2,7 +2,7 @@ import type { DeepPartial, Overlay, Point, Styles } from 'klinecharts'
 
 import type { IndicatorTemplate } from './indicator-template'
 import type { Period, ProCssVariables, SymbolInfo } from './types'
-import type { PriceScaleOptions } from './price-scale'
+import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent } from './chart-event'
 
 export interface WorkspaceOverlay {
@@ -29,6 +29,7 @@ export interface Workspace {
   indicators: IndicatorTemplate[]
   overlays: WorkspaceOverlay[]
   priceScale?: PriceScaleOptions
+  priceScales?: AxisPriceScale[]
   chartEvents?: ChartEvent[]
 }
 

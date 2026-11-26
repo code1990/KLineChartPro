@@ -118,6 +118,14 @@ if (drawing) {
 
 设置或读取主图价格轴。`mode` 支持 `normal`、`percentage`、`logarithm`；`inverted` 反转价格轴；`locked` 仅禁止价格轴缩放/拖动，不会暂停数据、指标或时间轴。Workspace 导出会保存此状态；旧 Workspace 缺失该字段时安全回退到 normal、未反转、未锁定。
 
+### getPriceScales() / setAxisPriceScale(target, options)
+```typescript
+() => AxisPriceScale[]
+(target: { paneId: string, axisId: string }, options: Partial<PriceScaleOptions>) => boolean
+```
+
+读取或设置核心实际存在的指定 Y 轴。`AxisPriceScale` 包含稳定的 `paneId`、`axisId` 和同一组 mode/inverted/locked 字段；不存在的目标返回 `false` 且不会修改其他轴。Workspace 会保存这些轴状态；旧 Workspace 仍只恢复主图价格轴。
+
 ### setChartEvents(events) / getChartEvents() / onChartEventClick(callback)
 ```typescript
 (events: ChartEvent[]) => void

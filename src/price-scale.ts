@@ -6,6 +6,11 @@ export interface PriceScaleOptions {
   locked: boolean
 }
 
+export interface AxisPriceScale extends PriceScaleOptions {
+  paneId: string
+  axisId: string
+}
+
 const PRICE_SCALE_MODES: PriceScaleMode[] = ['normal', 'percentage', 'logarithm']
 
 export function createPriceScale (options: Partial<PriceScaleOptions> = {}): PriceScaleOptions {
@@ -14,4 +19,11 @@ export function createPriceScale (options: Partial<PriceScaleOptions> = {}): Pri
     inverted: options.inverted === true,
     locked: options.locked === true
   }
+}
+
+export function createAxisPriceScale (value: unknown): AxisPriceScale | null {
+  if (typeof value !== 'object' || value === null) return null
+  const scale = value as Partial<AxisPriceScale>
+  if (typeof scale.paneId !== 'string' || scale.paneId.length === 0 || typeof scale.axisId !== 'string' || scale.axisId.length === 0) return null
+  return { paneId: scale.paneId, axisId: scale.axisId, ...createPriceScale(scale) }
 }

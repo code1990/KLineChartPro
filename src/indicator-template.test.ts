@@ -11,7 +11,7 @@ describe('indicator templates', () => {
       paneId: 'candle_pane'
     } as never)
 
-    expect(template).toEqual({ name: 'MA', calcParams: [5, 10, 30], visible: true, isMain: true })
+    expect(template).toEqual({ name: 'MA', calcParams: [5, 10, 30], visible: true, isMain: true, paneId: 'candle_pane' })
     expect(isIndicatorTemplate(template)).toBe(true)
   })
 

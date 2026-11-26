@@ -118,6 +118,14 @@ Sets or reads the main chart type: `candlestick`, `bar`, `area`, `line`, `baseli
 
 Sets or reads the main price scale. `mode` supports `normal`, `percentage`, and `logarithm`; `inverted` reverses the price axis; `locked` only disables price-axis scaling and dragging—it does not pause data, indicators, or the time axis. Workspace export persists this state; older workspaces without it safely fall back to normal, non-inverted, unlocked.
 
+### getPriceScales() / setAxisPriceScale(target, options)
+```typescript
+() => AxisPriceScale[]
+(target: { paneId: string, axisId: string }, options: Partial<PriceScaleOptions>) => boolean
+```
+
+Reads or changes a Y axis that actually exists in core. `AxisPriceScale` contains stable `paneId`, `axisId`, and the same mode/inverted/locked fields. A missing target returns `false` and changes no other axis. Workspace persists these axis states; older workspaces still restore only the main price scale.
+
 ### setChartEvents(events) / getChartEvents() / onChartEventClick(callback)
 ```typescript
 (events: ChartEvent[]) => void
