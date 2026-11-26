@@ -13,5 +13,6 @@ describe('workspace', () => {
     expect(isWorkspace(workspace)).toBe(true)
     expect(isWorkspace({ ...workspace, theme: undefined })).toBe(false)
     expect(isWorkspace({ version: 2, indicators: [], overlays: [] })).toBe(false)
+    expect(isWorkspace({ ...workspace, comparisons: [{ symbol: { ticker: 'ETH' }, color: '#fff', visible: true }] })).toBe(true)
   })
 })

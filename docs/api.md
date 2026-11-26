@@ -84,10 +84,10 @@ if (drawing) {
 ```typescript
 (symbol: SymbolInfo, options?: ComparisonSeriesOptions) => Promise<boolean>
 ```
-加载并叠加一个副标价格对比线。副标以首个共同时间点归一化到主标价格轴；返回 `false` 表示主数据尚未加载、标的无共同时间点、数据请求失败或已有对比线。
+加载并叠加一个副标价格对比线。副标以首个共同时间点归一化到主标价格轴；最多五条，ticker 不可重复且不能等于主标。返回 `false` 表示主数据尚未加载、标的无共同时间点、数据请求失败、ticker 无效/重复或已达上限。
 
-### getComparison() / setComparisonVisible(visible) / removeComparison()
-获取、显示/隐藏或移除当前对比线。首版每个图表仅支持一个副标；切换主标或周期会移除它，且不保存到 Workspace。
+### getComparisons() / setComparisonVisible(ticker, visible) / removeComparison(ticker)
+获取、显示/隐藏或移除指定 ticker 的对比线。比较配置会保存到 Workspace，导入后待主图 init 数据可用时异步恢复；失败项跳过，不影响其他工作区状态。切换主标或周期仍会移除全部对比线。兼容保留 `getComparison()`、`setComparisonVisible(visible)` 和 `removeComparison()`，它们操作最早添加的一条。
 
 ### getVisibleTimeRange() / goToDate(timestamp)
 ```typescript

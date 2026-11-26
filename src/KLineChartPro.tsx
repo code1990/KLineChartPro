@@ -220,12 +220,16 @@ export default class KLineChartPro implements ChartPro {
     return this._chartApi!.getComparison()
   }
 
-  setComparisonVisible (visible: boolean): boolean {
-    return this._chartApi!.setComparisonVisible(visible)
+  getComparisons (): ComparisonSeries[] {
+    return this._chartApi!.getComparisons()
   }
 
-  removeComparison (): boolean {
-    return this._chartApi!.removeComparison()
+  setComparisonVisible (tickerOrVisible: string | boolean, visible?: boolean): boolean {
+    return this._chartApi!.setComparisonVisible(tickerOrVisible, visible)
+  }
+
+  removeComparison (ticker?: string): boolean {
+    return this._chartApi!.removeComparison(ticker)
   }
 
   getVisibleTimeRange (): VisibleTimeRange | null {

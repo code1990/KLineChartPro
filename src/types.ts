@@ -117,8 +117,9 @@ export interface ChartPro {
   importWorkspace(workspace: unknown): boolean
   addComparison(symbol: SymbolInfo, options?: ComparisonSeriesOptions): Promise<boolean>
   getComparison(): ComparisonSeries | null
-  setComparisonVisible(visible: boolean): boolean
-  removeComparison(): boolean
+  getComparisons(): ComparisonSeries[]
+  setComparisonVisible(tickerOrVisible: string | boolean, visible?: boolean): boolean
+  removeComparison(ticker?: string): boolean
   getVisibleTimeRange(): VisibleTimeRange | null
   goToDate(timestamp: number): boolean
   setDateRange(range: DateRange): Promise<boolean>

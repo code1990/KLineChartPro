@@ -36,7 +36,7 @@ import { createIndicatorTemplate, isIndicatorTemplate, type IndicatorTemplate } 
 import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './drawing-object'
 import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
 import { createWorkspaceOverlay, isWorkspace, type Workspace, type WorkspaceOverlay } from './workspace'
-import { createComparisonValues, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
+import { createComparisonSeries, createComparisonValues, MAX_COMPARISON_SERIES, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
 import { createVisibleTimeRange, getBarCountdown, isDateRange, type DateRange, type VisibleTimeRange } from './time-navigation'
 import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
 import { createAxisPriceScale, createPriceScale, type AxisPriceScale, type PriceScaleOptions } from './price-scale'
@@ -122,7 +122,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const [loadingVisible, setLoadingVisible] = createSignal(false)
 
-  let comparison: (ComparisonSeries & { indicatorId: string, data: KLineData[] }) | null = null
+  const comparisons = new Map<string, ComparisonSeries & { indicatorId: string, data: KLineData[], slot: number, name: string }>()
+  let pendingComparisons: ComparisonSeries[] | null = null
   const chartEventCallbacks = new Set<ChartEventClickCallback>()
   const chartEventGroupId = '__pro_chart_events'
   let requestedDateRange: DateRange | null = null
@@ -262,25 +263,32 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     widgetRef?.closest('.klinecharts-pro')?.setAttribute('data-theme', value)
   }
 
-  const removeComparison = (): boolean => {
-    if (comparison === null || !widget) return false
+  const getComparisonTicker = (ticker?: string): string | null => ticker ?? comparisons.keys().next().value ?? null
+
+  const removeComparison = (ticker?: string): boolean => {
+    const comparisonTicker = getComparisonTicker(ticker)
+    const comparison = comparisonTicker === null ? undefined : comparisons.get(comparisonTicker)
+    if (comparison === undefined || !widget) return false
     const { symbol, indicatorId } = comparison
     widget.removeIndicator({ id: indicatorId })
     const removed = widget.getIndicators({ id: indicatorId }).length === 0
     if (removed) {
       props.datafeed.unsubscribe(symbol, period())
-      comparison = null
+      comparisons.delete(comparison.symbol.ticker)
     }
     return removed
   }
 
-  const getComparison = (): ComparisonSeries | null => comparison === null ? null : {
-    symbol: comparison.symbol, color: comparison.color, visible: comparison.visible
-  }
+  const getComparisons = (): ComparisonSeries[] => [...comparisons.values()].map(comparison => ({ symbol: { ...comparison.symbol }, color: comparison.color, visible: comparison.visible }))
 
-  const setComparisonVisible = (visible: boolean): boolean => {
-    if (comparison === null || !widget) return false
-    widget.overrideIndicator({ id: comparison.indicatorId, name: '__pro_comparison_line', visible })
+  const getComparison = (): ComparisonSeries | null => getComparisons()[0] ?? null
+
+  const setComparisonVisible = (tickerOrVisible: string | boolean, value?: boolean): boolean => {
+    const comparisonTicker = typeof tickerOrVisible === 'string' ? tickerOrVisible : getComparisonTicker() ?? ''
+    const visible = typeof tickerOrVisible === 'boolean' ? tickerOrVisible : value
+    const comparison = comparisons.get(comparisonTicker)
+    if (comparison === undefined || !widget || typeof visible !== 'boolean') return false
+    widget.overrideIndicator({ id: comparison.indicatorId, name: comparison.name, visible })
     const indicator = widget.getIndicators({ id: comparison.indicatorId })[0]
     if (indicator?.visible !== visible) return false
     comparison.visible = visible
@@ -288,7 +296,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   const addComparison = async (comparisonSymbol: SymbolInfo, options: ComparisonSeriesOptions = {}): Promise<boolean> => {
-    if (!widget || comparison !== null || comparisonSymbol.ticker.length === 0 || comparisonSymbol.ticker === symbol().ticker) return false
+    if (!widget || comparisons.size >= MAX_COMPARISON_SERIES || comparisonSymbol.ticker.length === 0 || comparisonSymbol.ticker === symbol().ticker || comparisons.has(comparisonSymbol.ticker)) return false
     const primary = widget.getDataList()
     if (primary.length === 0) return false
     let comparisonData: KLineData[]
@@ -299,8 +307,11 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     }
     if (createComparisonValues(primary, comparisonData) === null) return false
     const color = options.color ?? '#2962ff'
+    const slot = Array.from({ length: MAX_COMPARISON_SERIES }, (_, index) => index).find(index => ![...comparisons.values()].some(comparison => comparison.slot === index))
+    if (slot === undefined) return false
+    const name = `__pro_comparison_line_${slot}`
     const template: CoreIndicatorTemplate<ComparisonValue, unknown, KLineData[]> = {
-      name: '__pro_comparison_line', shortName: comparisonSymbol.shortName ?? comparisonSymbol.name ?? comparisonSymbol.ticker,
+      name, shortName: comparisonSymbol.shortName ?? comparisonSymbol.name ?? comparisonSymbol.ticker,
       series: 'price', precision: comparisonSymbol.pricePrecision ?? 2,
       figures: [{ key: 'value', title: `${comparisonSymbol.ticker}: `, type: 'line', styles: () => ({ color }) }],
       shouldUpdate: (previous, current) => ({ calc: previous.extendData !== current.extendData, draw: true }),
@@ -309,26 +320,37 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     registerIndicator(template)
     const indicatorId = widget.createIndicator({ name: template.name, paneId: 'candle_pane', extendData: comparisonData }, true)
     if (indicatorId === null) return false
-    comparison = { symbol: comparisonSymbol, color, visible: true, indicatorId, data: comparisonData }
+    const comparison = { symbol: { ...comparisonSymbol }, color, visible: true, indicatorId, data: comparisonData, slot, name }
+    comparisons.set(comparisonSymbol.ticker, comparison)
     props.datafeed.subscribe(comparisonSymbol, period(), data => {
-      if (comparison === null) return
+      if (comparisons.get(comparisonSymbol.ticker) !== comparison) return
       const index = comparison.data.findIndex(item => item.timestamp === data.timestamp)
       const nextData = [...comparison.data]
       if (index === -1) nextData.push(data)
       else nextData[index] = data
       nextData.sort((left, right) => left.timestamp - right.timestamp)
       comparison.data = nextData
-      widget?.overrideIndicator({ id: comparison.indicatorId, name: '__pro_comparison_line', extendData: nextData })
+      widget?.overrideIndicator({ id: comparison.indicatorId, name, extendData: nextData })
     })
     return true
   }
 
-  const clearComparison = (): void => { removeComparison() }
+  const clearComparisons = (): void => { [...comparisons.keys()].forEach(ticker => { removeComparison(ticker) }) }
+
+  const restoreComparisons = (): void => {
+    const saved = pendingComparisons
+    pendingComparisons = null
+    saved?.forEach(comparison => {
+      void addComparison(comparison.symbol, { color: comparison.color }).then(added => {
+        if (added && !comparison.visible) setComparisonVisible(comparison.symbol.ticker, false)
+      })
+    })
+  }
 
   const getVisibleTimeRange = (): VisibleTimeRange | null => widget === null ? null : createVisibleTimeRange(widget.getDataList(), widget.getVisibleRange())
 
-  const updateSymbol = (value: SymbolInfo): void => { clearComparison(); setSymbol(value); symbolCallbacks.forEach(callback => callback(value)) }
-  const updatePeriod = (value: Period): void => { clearComparison(); setPeriod(value); periodCallbacks.forEach(callback => callback(value)) }
+  const updateSymbol = (value: SymbolInfo): void => { clearComparisons(); setSymbol(value); symbolCallbacks.forEach(callback => callback(value)) }
+  const updatePeriod = (value: Period): void => { clearComparisons(); setPeriod(value); periodCallbacks.forEach(callback => callback(value)) }
 
   const goToDate = (timestamp: number): boolean => {
     if (!Number.isFinite(timestamp) || !widget || widget.getDataList().length === 0) return false
@@ -483,18 +505,22 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     })
   }
 
-  const isComparisonIndicator = (indicator: Indicator): boolean => indicator.id === comparison?.indicatorId
+  const isComparisonIndicator = (indicator: Indicator): boolean => [...comparisons.values()].some(comparison => indicator.id === comparison.indicatorId)
 
   const exportWorkspace = (): Workspace => {
     const chartStyles = (widget?.getStyles() ?? {}) as Styles
     const state = replayState()
     const replay = state.config === null ? undefined : { ...state.config, ...(state.cursor === null || replayData === null ? {} : { cursor: replayData[state.cursor]?.timestamp }) }
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: getDrawingOverlays(), priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: getDrawingOverlays(), priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
     if (!isWorkspace(workspace) || !widget) return false
-    clearComparison(); stopReplay(); setAlertRules(createAlertRules(workspace.alerts)); const replay = createReplayConfig(workspace.replay); if (replay !== null) setReplayState({ status: 'paused', config: replay, cursor: null }); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
+    pendingComparisons = (workspace.comparisons ?? []).flatMap(value => {
+      const comparison = createComparisonSeries(value)
+      return comparison === null || comparison.symbol.ticker === workspace.symbol.ticker ? [] : [comparison]
+    }).filter((comparison, index, values) => index === values.findIndex(item => item.symbol.ticker === comparison.symbol.ticker)).slice(0, MAX_COMPARISON_SERIES)
+    clearComparisons(); stopReplay(); setAlertRules(createAlertRules(workspace.alerts)); const replay = createReplayConfig(workspace.replay); if (replay !== null) setReplayState({ status: 'paused', config: replay, cursor: null }); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
     widget.removeIndicator(); widget.removeOverlay()
     workspace.indicators.forEach(template => {
       if (!isIndicatorTemplate(template)) return
@@ -562,6 +588,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     importWorkspace,
     addComparison,
     getComparison,
+    getComparisons,
     setComparisonVisible,
     removeComparison,
     getVisibleTimeRange,
@@ -763,6 +790,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
             const data = await props.datafeed.getHistoryKLineData(symbol as unknown as SymbolInfo, toDatafeedPeriod(period), from, to)
             if (requestId === dataRequestId) {
               callback(data, { forward: !dateRangeRequest && type !== 'backward' && data.length > 0, backward: false })
+              if (type === 'init' && pendingComparisons !== null) restoreComparisons()
               if (type === 'init' && requestedDateRange !== null) {
                 const request = requestedDateRange
                 requestedDateRange = null
@@ -871,7 +899,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   onCleanup(() => {
     clearReplayTimer()
-    clearComparison()
+    clearComparisons()
     window.removeEventListener('resize', documentResize)
     dispose(widgetRef!)
   })

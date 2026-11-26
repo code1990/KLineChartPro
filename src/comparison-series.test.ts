@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { createComparisonValues } from './comparison-series'
+import { createComparisonSeries, createComparisonValues, MAX_COMPARISON_SERIES } from './comparison-series'
 
 describe('comparison series', () => {
   it('normalizes the comparison close to the first common bar', () => {
@@ -11,5 +11,11 @@ describe('comparison series', () => {
 
   it('rejects series without a common timestamp', () => {
     expect(createComparisonValues([{ timestamp: 1, close: 1 }] as never, [{ timestamp: 2, close: 1 }] as never)).toBeNull()
+  })
+
+  it('accepts only serializable comparison workspace entries', () => {
+    expect(MAX_COMPARISON_SERIES).toBe(5)
+    expect(createComparisonSeries({ symbol: { ticker: 'ETH' }, color: '#fff', visible: false })).toEqual({ symbol: { ticker: 'ETH' }, color: '#fff', visible: false })
+    expect(createComparisonSeries({ symbol: {}, color: '#fff', visible: true })).toBeNull()
   })
 })

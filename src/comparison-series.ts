@@ -12,8 +12,17 @@ export interface ComparisonSeries {
   visible: boolean
 }
 
+export const MAX_COMPARISON_SERIES = 5
+
 export interface ComparisonValue {
   value?: number
+}
+
+export function createComparisonSeries (value: unknown): ComparisonSeries | null {
+  if (typeof value !== 'object' || value === null) return null
+  const series = value as Partial<ComparisonSeries>
+  if (typeof series.symbol !== 'object' || series.symbol === null || typeof series.symbol.ticker !== 'string' || series.symbol.ticker.length === 0 || typeof series.color !== 'string' || typeof series.visible !== 'boolean') return null
+  return { symbol: { ...series.symbol }, color: series.color, visible: series.visible }
 }
 
 export function createComparisonValues (primary: KLineData[], comparison: KLineData[]): ComparisonValue[] | null {

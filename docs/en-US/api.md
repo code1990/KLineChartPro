@@ -84,10 +84,10 @@ Validates and restores a v1 workspace. It returns `false` for an invalid root ob
 ```typescript
 (symbol: SymbolInfo, options?: ComparisonSeriesOptions) => Promise<boolean>
 ```
-Loads one secondary-symbol comparison line. Its first common bar is normalized to the primary price axis. It returns `false` if primary data is unavailable, the series have no common timestamp, loading fails, or a comparison already exists.
+Loads a secondary-symbol comparison line. Its first common bar is normalized to the primary price axis. Up to five lines are supported; tickers must be unique and cannot equal the primary symbol. It returns `false` if primary data is unavailable, the series have no common timestamp, loading fails, the ticker is invalid or duplicate, or the limit is reached.
 
-### getComparison() / setComparisonVisible(visible) / removeComparison()
-Gets, shows/hides, or removes the current comparison. The first version supports one secondary symbol per chart; it is removed when the primary symbol or period changes and is not stored in Workspace.
+### getComparisons() / setComparisonVisible(ticker, visible) / removeComparison(ticker)
+Gets, shows/hides, or removes a comparison by ticker. Comparison configuration is stored in Workspace and restored asynchronously once primary init data is available; failed entries are skipped without affecting other workspace state. Changing the primary symbol or period still removes all comparisons. `getComparison()`, `setComparisonVisible(visible)`, and `removeComparison()` remain as compatibility APIs for the first-added comparison.
 
 ### getVisibleTimeRange() / goToDate(timestamp)
 ```typescript

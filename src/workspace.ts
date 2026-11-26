@@ -5,6 +5,7 @@ import type { Period, ProCssVariables, SymbolInfo } from './types'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent } from './chart-event'
 import type { AlertRule, ReplayConfig } from './replay-alert'
+import type { ComparisonSeries } from './comparison-series'
 
 export interface WorkspaceOverlay {
   name: string
@@ -34,6 +35,7 @@ export interface Workspace {
   chartEvents?: ChartEvent[]
   replay?: ReplayConfig
   alerts?: AlertRule[]
+  comparisons?: ComparisonSeries[]
 }
 
 export function createWorkspaceOverlay (overlay: Overlay): WorkspaceOverlay | null {
