@@ -89,12 +89,13 @@ if (drawing) {
 ### getComparisons() / setComparisonVisible(ticker, visible) / removeComparison(ticker)
 获取、显示/隐藏或移除指定 ticker 的对比线。比较配置会保存到 Workspace，导入后待主图 init 数据可用时异步恢复；失败项跳过，不影响其他工作区状态。切换主标或周期仍会移除全部对比线。兼容保留 `getComparison()`、`setComparisonVisible(visible)` 和 `removeComparison()`，它们操作最早添加的一条。
 
-### getVisibleTimeRange() / goToDate(timestamp)
+### getVisibleTimeRange() / setVisibleTimeRange(range) / goToDate(timestamp)
 ```typescript
 () => VisibleTimeRange | null
+(range: VisibleTimeRange) => boolean
 (timestamp: number) => boolean
 ```
-获取当前可见的首尾 bar 时间戳，或定位到已加载数据中最接近的时间点。空数据或无效 timestamp 时跳转返回 `false`。
+获取当前可见的首尾 bar 时间戳，设置精确的已加载可见范围，或定位到已加载数据中最接近的时间点。空数据或无效时间戳时，设置与跳转返回 `false`。
 
 ### setDateRange({ from, to })
 ```typescript
@@ -169,7 +170,7 @@ group.remove(chartB)
 group.destroy()
 ```
 
-同步已有 Pro 实例的 symbol、period 和可见时间范围起点；协调器带来源锁以避免循环。DOM 布局、数据源和缩放比例仍由宿主控制。
+同步已有 Pro 实例的 symbol、period 和完整可见时间范围；协调器带来源锁以避免循环。DOM 布局、数据源和缩放比例仍由宿主控制。
 + `datafeed` 数据接入api实现
 
 ## 图表API

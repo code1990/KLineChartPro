@@ -32,7 +32,7 @@ export class ChartSyncGroup {
       chart.onPeriodChange(period => sync(target => target.setPeriod(period))),
       chart.onVisibleTimeRangeChange(range => {
         if (chart !== this._rangeSource) return
-        sync(target => target.goToDate(range.from))
+        sync(target => target.setVisibleTimeRange(range))
       }),
       chart.onCrosshairChange(crosshair => {
         if (this._crosshairEnabled && typeof crosshair.timestamp === 'number') sync(target => target.setCrosshair({ timestamp: crosshair.timestamp }))

@@ -349,6 +349,14 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const getVisibleTimeRange = (): VisibleTimeRange | null => widget === null ? null : createVisibleTimeRange(widget.getDataList(), widget.getVisibleRange())
 
+  const setVisibleTimeRange = (range: VisibleTimeRange): boolean => {
+    if (!widget || !Number.isFinite(range.from) || !Number.isFinite(range.to)) return false
+    const data = widget.getDataList()
+    const from = data.findIndex(item => item.timestamp === range.from)
+    const to = data.findIndex(item => item.timestamp === range.to)
+    return from >= 0 && to > from && widget.setVisibleRange({ from, to: to + 1 })
+  }
+
   const updateSymbol = (value: SymbolInfo): void => { clearComparisons(); setSymbol(value); symbolCallbacks.forEach(callback => callback(value)) }
   const updatePeriod = (value: Period): void => { clearComparisons(); setPeriod(value); periodCallbacks.forEach(callback => callback(value)) }
 
@@ -592,6 +600,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     setComparisonVisible,
     removeComparison,
     getVisibleTimeRange,
+    setVisibleTimeRange,
     goToDate,
     setDateRange,
     startReplay,

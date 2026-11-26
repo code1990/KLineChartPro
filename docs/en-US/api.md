@@ -89,12 +89,13 @@ Loads a secondary-symbol comparison line. Its first common bar is normalized to 
 ### getComparisons() / setComparisonVisible(ticker, visible) / removeComparison(ticker)
 Gets, shows/hides, or removes a comparison by ticker. Comparison configuration is stored in Workspace and restored asynchronously once primary init data is available; failed entries are skipped without affecting other workspace state. Changing the primary symbol or period still removes all comparisons. `getComparison()`, `setComparisonVisible(visible)`, and `removeComparison()` remain as compatibility APIs for the first-added comparison.
 
-### getVisibleTimeRange() / goToDate(timestamp)
+### getVisibleTimeRange() / setVisibleTimeRange(range) / goToDate(timestamp)
 ```typescript
 () => VisibleTimeRange | null
+(range: VisibleTimeRange) => boolean
 (timestamp: number) => boolean
 ```
-Gets the timestamps of the first and last visible bars, or moves to the nearest loaded bar for a timestamp. Navigation returns `false` for empty data or an invalid timestamp.
+Gets the timestamps of the first and last visible bars, sets an exact loaded visible range, or moves to the nearest loaded bar for a timestamp. Range setting and navigation return `false` for empty data or invalid timestamps.
 
 ### setDateRange({ from, to })
 ```typescript
@@ -169,7 +170,7 @@ group.remove(chartB)
 group.destroy()
 ```
 
-Synchronizes existing Pro instances' symbol, period, and visible time-range start. A source lock prevents feedback loops. DOM layout, datafeeds, and zoom ratios remain host-owned.
+Synchronizes existing Pro instances' symbol, period, and complete visible time range. A source lock prevents feedback loops. DOM layout, datafeeds, and zoom ratios remain host-owned.
 + `datafeed` Data access API implementation
 
 ## Chart API

@@ -121,6 +121,7 @@ export interface ChartPro {
   setComparisonVisible(tickerOrVisible: string | boolean, visible?: boolean): boolean
   removeComparison(ticker?: string): boolean
   getVisibleTimeRange(): VisibleTimeRange | null
+  setVisibleTimeRange(range: VisibleTimeRange): boolean
   goToDate(timestamp: number): boolean
   setDateRange(range: DateRange): Promise<boolean>
   startReplay(config: ReplayConfig): Promise<boolean>

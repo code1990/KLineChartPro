@@ -236,6 +236,10 @@ export default class KLineChartPro implements ChartPro {
     return this._chartApi!.getVisibleTimeRange()
   }
 
+  setVisibleTimeRange (range: VisibleTimeRange): boolean {
+    return this._chartApi!.setVisibleTimeRange(range)
+  }
+
   goToDate (timestamp: number): boolean {
     return this._chartApi!.goToDate(timestamp)
   }
