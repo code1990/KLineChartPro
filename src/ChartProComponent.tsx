@@ -16,7 +16,7 @@ import { createSignal, createEffect, onMount, Show, onCleanup, startTransition, 
 
 import {
   init, dispose, utils, type Nullable, type Chart, type OverlayMode, type Styles,
-  registerIndicator, type DataLoader, type Indicator, type IndicatorTemplate as CoreIndicatorTemplate, type KLineData, type OverlayCreate, type OverlayEvent
+  registerIndicator, type Crosshair, type DataLoader, type Indicator, type IndicatorTemplate as CoreIndicatorTemplate, type KLineData, type OverlayCreate, type OverlayEvent
 } from 'klinecharts'
 
 import lodashSet from 'lodash/set'
@@ -35,7 +35,7 @@ import { SymbolInfo, Period, ChartProOptions, ChartPro, ProCssVariables } from '
 import { createIndicatorTemplate, isIndicatorTemplate, type IndicatorTemplate } from './indicator-template'
 import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './drawing-object'
 import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
-import { createWorkspaceOverlay, isWorkspace, type Workspace } from './workspace'
+import { createWorkspaceOverlay, isWorkspace, type Workspace, type WorkspaceOverlay } from './workspace'
 import { createComparisonValues, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
 import { createVisibleTimeRange, getBarCountdown, type VisibleTimeRange } from './time-navigation'
 import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
@@ -97,6 +97,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const symbolCallbacks = new Set<(symbol: SymbolInfo) => void>()
   const periodCallbacks = new Set<(period: Period) => void>()
   const visibleRangeCallbacks = new Set<(range: VisibleTimeRange) => void>()
+  const crosshairCallbacks = new Set<(crosshair: Crosshair) => void>()
+  const drawingObjectCallbacks = new Set<(overlays: WorkspaceOverlay[]) => void>()
   const [indicatorModalVisible, setIndicatorModalVisible] = createSignal(false)
   const [mainIndicators, setMainIndicators] = createSignal([...(props.mainIndicators!)])
   const [subIndicators, setSubIndicators] = createSignal({})
@@ -150,6 +152,16 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     return objects
   }
 
+  const getDrawingOverlays = (): WorkspaceOverlay[] => widget?.getOverlays()
+    .filter(overlay => overlay.groupId !== chartEventGroupId)
+    .map(createWorkspaceOverlay)
+    .filter((overlay): overlay is WorkspaceOverlay => overlay !== null) ?? []
+
+  const emitDrawingObjectsChange = (): void => {
+    const overlays = getDrawingOverlays()
+    drawingObjectCallbacks.forEach(callback => callback(overlays))
+  }
+
   const openDrawingContextMenu = (id: string, event: OverlayEvent<unknown>): void => {
     const overlay = widget?.getOverlays({ id })[0]
     const content = widgetRef?.closest('.klinecharts-pro-content')
@@ -164,7 +176,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   const createDrawingOverlay = (overlay: OverlayCreate): void => {
-    widget?.createOverlay({ ...overlay, onRightClick: event => openDrawingContextMenu(event.overlay.id, event) })
+    widget?.createOverlay({
+      ...overlay,
+      onRightClick: event => openDrawingContextMenu(event.overlay.id, event),
+      onDrawEnd: emitDrawingObjectsChange,
+      onPressedMoveEnd: emitDrawingObjectsChange,
+      onRemoved: emitDrawingObjectsChange
+    })
   }
 
   const updateDrawingObject = (id: string, update: { visible?: boolean, lock?: boolean }): boolean => {
@@ -173,9 +191,11 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     }
     widget?.overrideOverlay({ id, ...update })
     const overlay = widget?.getOverlays({ id })[0]
-    return overlay !== undefined &&
+    const updated = overlay !== undefined &&
       (update.visible === undefined || overlay.visible === update.visible) &&
       (update.lock === undefined || overlay.lock === update.lock)
+    if (updated) emitDrawingObjectsChange()
+    return updated
   }
 
   const applyCssVariables = (variables: ProCssVariables): void => {
@@ -203,7 +223,27 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       return false
     }
     widget?.removeOverlay({ id })
-    return widget?.getOverlays({ id }).length === 0
+    const removed = widget?.getOverlays({ id }).length === 0
+    if (removed) emitDrawingObjectsChange()
+    return removed
+  }
+
+  const replaceDrawingObjects = (overlays: WorkspaceOverlay[]): boolean => {
+    if (!widget || !overlays.every(overlay => typeof overlay?.name === 'string' && Array.isArray(overlay.points))) return false
+    widget.getOverlays().filter(overlay => overlay.groupId !== chartEventGroupId).forEach(overlay => widget?.removeOverlay({ id: overlay.id }))
+    overlays.forEach(createDrawingOverlay)
+    const replaced = getDrawingOverlays().length === overlays.length
+    refreshDrawingObjects()
+    if (replaced) emitDrawingObjectsChange()
+    return replaced
+  }
+
+  const setCrosshair = ({ timestamp }: Pick<Crosshair, 'timestamp'>): boolean => {
+    if (!widget || typeof timestamp !== 'number') return false
+    const coordinate = widget.convertToPixel({ timestamp }, { paneId: 'candle_pane' }) as { x?: number }
+    if (typeof coordinate.x !== 'number') return false
+    widget.executeAction('onCrosshairChange', { x: coordinate.x, paneId: 'candle_pane' })
+    return true
   }
 
   const updateTheme = (value: string): void => {
@@ -336,7 +376,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const exportWorkspace = (): Workspace => {
     const chartStyles = (widget?.getStyles() ?? {}) as Styles
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: widget?.getOverlays().filter(overlay => overlay.groupId !== chartEventGroupId).map(createWorkspaceOverlay).filter((overlay): overlay is NonNullable<typeof overlay> => overlay !== null) ?? [], priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })) }
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: getDrawingOverlays(), priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
@@ -394,6 +434,17 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     setDrawingObjectVisible: (id: string, visible: boolean): boolean => updateDrawingObject(id, { visible }),
     setDrawingObjectLocked: (id: string, lock: boolean): boolean => updateDrawingObject(id, { lock }),
     removeDrawingObject,
+    exportDrawingObjects: getDrawingOverlays,
+    replaceDrawingObjects,
+    onDrawingObjectsChange: callback => {
+      drawingObjectCallbacks.add(callback)
+      return () => { drawingObjectCallbacks.delete(callback) }
+    },
+    setCrosshair,
+    onCrosshairChange: callback => {
+      crosshairCallbacks.add(callback)
+      return () => { crosshairCallbacks.delete(callback) }
+    },
     exportWorkspace,
     importWorkspace,
     addComparison,
@@ -599,6 +650,16 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       widget.subscribeAction('onVisibleRangeChange', () => {
         const range = getVisibleTimeRange()
         if (range) visibleRangeCallbacks.forEach(callback => callback(range))
+      })
+      widget.subscribeAction('onCrosshairChange', data => {
+        if (typeof data === 'object' && data !== null) {
+          const crosshair = data as Crosshair
+          const point = typeof crosshair.x === 'number'
+            ? (widget?.convertFromPixel([{ x: crosshair.x }], { paneId: 'candle_pane' }) as Array<{ timestamp?: number }> | undefined)?.[0]
+            : undefined
+          const timestamp = crosshair.timestamp ?? point?.timestamp
+          if (typeof timestamp === 'number') crosshairCallbacks.forEach(callback => callback({ ...crosshair, timestamp }))
+        }
       })
     }
 
@@ -820,10 +881,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           <DrawingBar
             locale={props.locale}
             onDrawingItemClick={createDrawingOverlay}
-            onModeChange={mode => { widget?.overrideOverlay({ mode: mode as OverlayMode }) }}
-            onLockChange={lock => { widget?.overrideOverlay({ lock }) }}
-            onVisibleChange={visible => { widget?.overrideOverlay({ visible }) }}
-            onRemoveClick={(groupId) => { widget?.removeOverlay({ groupId }) }}
+            onModeChange={mode => { widget?.overrideOverlay({ mode: mode as OverlayMode }); emitDrawingObjectsChange() }}
+            onLockChange={lock => { widget?.overrideOverlay({ lock }); emitDrawingObjectsChange() }}
+            onVisibleChange={visible => { widget?.overrideOverlay({ visible }); emitDrawingObjectsChange() }}
+            onRemoveClick={(groupId) => { widget?.removeOverlay({ groupId }); emitDrawingObjectsChange() }}
             onManageClick={() => {
               refreshDrawingObjects()
               setDrawingObjectModalVisible(true)

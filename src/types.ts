@@ -12,11 +12,11 @@
  * limitations under the License.
  */
 
-import type { KLineData, Styles, DeepPartial } from 'klinecharts'
+import type { Crosshair, KLineData, Styles, DeepPartial } from 'klinecharts'
 
 import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
-import type { Workspace } from './workspace'
+import type { Workspace, WorkspaceOverlay } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import type { VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
@@ -107,6 +107,11 @@ export interface ChartPro {
   setDrawingObjectVisible(id: string, visible: boolean): boolean
   setDrawingObjectLocked(id: string, lock: boolean): boolean
   removeDrawingObject(id: string): boolean
+  exportDrawingObjects(): WorkspaceOverlay[]
+  replaceDrawingObjects(overlays: WorkspaceOverlay[]): boolean
+  onDrawingObjectsChange(callback: (overlays: WorkspaceOverlay[]) => void): () => void
+  setCrosshair(crosshair: Pick<Crosshair, 'timestamp'>): boolean
+  onCrosshairChange(callback: (crosshair: Crosshair) => void): () => void
   exportWorkspace(): Workspace
   importWorkspace(workspace: unknown): boolean
   addComparison(symbol: SymbolInfo, options?: ComparisonSeriesOptions): Promise<boolean>

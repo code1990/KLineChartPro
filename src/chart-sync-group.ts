@@ -4,6 +4,16 @@ export class ChartSyncGroup {
   private readonly _charts = new Map<ChartPro, Array<() => void>>()
   private _rangeSource: ChartPro | null = null
   private _syncing = false
+  private _crosshairEnabled = true
+  private _drawingObjectsEnabled = true
+
+  setCrosshairEnabled (enabled: boolean): void {
+    this._crosshairEnabled = enabled
+  }
+
+  setDrawingObjectsEnabled (enabled: boolean): void {
+    this._drawingObjectsEnabled = enabled
+  }
 
   add (chart: ChartPro): void {
     if (this._charts.has(chart)) return
@@ -11,8 +21,11 @@ export class ChartSyncGroup {
     const sync = (apply: (target: ChartPro) => void) => {
       if (this._syncing) return
       this._syncing = true
-      this._charts.forEach((_unsubscribers, target) => { if (target !== chart) apply(target) })
-      this._syncing = false
+      try {
+        this._charts.forEach((_unsubscribers, target) => { if (target !== chart) apply(target) })
+      } finally {
+        this._syncing = false
+      }
     }
     this._charts.set(chart, [
       chart.onSymbolChange(symbol => sync(target => target.setSymbol(symbol))),
@@ -20,6 +33,12 @@ export class ChartSyncGroup {
       chart.onVisibleTimeRangeChange(range => {
         if (chart !== this._rangeSource) return
         sync(target => target.goToDate(range.from))
+      }),
+      chart.onCrosshairChange(crosshair => {
+        if (this._crosshairEnabled && typeof crosshair.timestamp === 'number') sync(target => target.setCrosshair({ timestamp: crosshair.timestamp }))
+      }),
+      chart.onDrawingObjectsChange(overlays => {
+        if (this._drawingObjectsEnabled) sync(target => target.replaceDrawingObjects(overlays))
       })
     ])
   }

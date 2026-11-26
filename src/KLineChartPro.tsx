@@ -14,14 +14,14 @@
 
 import { render } from 'solid-js/web'
 
-import { utils, type Nullable, type DeepPartial, type Styles } from 'klinecharts'
+import { utils, type Nullable, type DeepPartial, type Styles, type Crosshair } from 'klinecharts'
 
 import ChartProComponent from './ChartProComponent'
 
 import { SymbolInfo, Period, ChartPro, ChartProOptions, ProCssVariables } from './types'
 import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
-import type { Workspace } from './workspace'
+import type { Workspace, WorkspaceOverlay } from './workspace'
 import type { ComparisonSeries, ComparisonSeriesOptions } from './comparison-series'
 import type { VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
@@ -181,6 +181,26 @@ export default class KLineChartPro implements ChartPro {
 
   removeDrawingObject (id: string): boolean {
     return this._chartApi!.removeDrawingObject(id)
+  }
+
+  exportDrawingObjects (): WorkspaceOverlay[] {
+    return this._chartApi!.exportDrawingObjects()
+  }
+
+  replaceDrawingObjects (overlays: WorkspaceOverlay[]): boolean {
+    return this._chartApi!.replaceDrawingObjects(overlays)
+  }
+
+  onDrawingObjectsChange (callback: (overlays: WorkspaceOverlay[]) => void): () => void {
+    return this._chartApi!.onDrawingObjectsChange(callback)
+  }
+
+  setCrosshair (crosshair: Pick<Crosshair, 'timestamp'>): boolean {
+    return this._chartApi!.setCrosshair(crosshair)
+  }
+
+  onCrosshairChange (callback: (crosshair: Crosshair) => void): () => void {
+    return this._chartApi!.onCrosshairChange(callback)
   }
 
   exportWorkspace (): Workspace {
