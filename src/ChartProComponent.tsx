@@ -26,7 +26,7 @@ import { SelectDataSourceItem, Loading } from './component'
 
 import {
   PeriodBar, DrawingBar, IndicatorModal, TimezoneModal, SettingModal,
-  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu, DateRangeModal
+  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu, DateRangeModal, ReplayModal
 } from './widget'
 
 import { translateTimezone } from './widget/timezone-modal/data'
@@ -119,6 +119,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const [symbolSearchModalVisible, setSymbolSearchModalVisible] = createSignal(false)
   const [dateRangeModalVisible, setDateRangeModalVisible] = createSignal(false)
+  const [replayModalVisible, setReplayModalVisible] = createSignal(false)
 
   const [loadingVisible, setLoadingVisible] = createSignal(false)
 
@@ -965,6 +966,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           onClose={() => { setDateRangeModalVisible(false) }}
           onSubmit={setDateRange}/>
       </Show>
+      <Show when={replayModalVisible()}>
+        <ReplayModal onClose={() => { setReplayModalVisible(false) }} onStart={startReplay} onPlay={playReplay} onPause={pauseReplay} onSeek={seekReplay} onStop={stopReplay} getState={() => { const state = replayState(); return { status: state.status, cursor: state.cursor, config: state.config === null ? null : { ...state.config } } }}/>
+      </Show>
       <Show when={indicatorModalVisible()}>
         <IndicatorModal
           locale={props.locale}
@@ -1065,6 +1069,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         onSymbolClick={() => { setSymbolSearchModalVisible(!symbolSearchModalVisible()) }}
         onPeriodChange={updatePeriod}
         onDateRangeClick={() => { setDateRangeModalVisible(true) }}
+        onReplayClick={() => { setReplayModalVisible(true) }}
         onIndicatorClick={() => { setIndicatorModalVisible((visible => !visible)) }}
         onTimezoneClick={() => { setTimezoneModalVisible((visible => !visible)) }}
         onSettingClick={() => { setSettingModalVisible((visible => !visible)) }}

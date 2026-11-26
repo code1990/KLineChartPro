@@ -28,6 +28,7 @@ export interface PeriodBarProps {
   onSymbolClick: () => void
   onPeriodChange: (period: Period) => void
   onDateRangeClick: () => void
+  onReplayClick: () => void
   onIndicatorClick: () => void
   onTimezoneClick: () => void
   onSettingClick: () => void
@@ -91,6 +92,7 @@ const PeriodBar: Component<PeriodBarProps> = props => {
       <div class='item tools' onClick={props.onDateRangeClick}>
         <span>{i18n('date_range', props.locale)}</span>
       </div>
+      <div class='item tools' onClick={props.onReplayClick}><span>Replay</span></div>
       <div
         class='item tools'
         onClick={props.onIndicatorClick}>
