@@ -41,6 +41,7 @@ import { createVisibleTimeRange, getBarCountdown, isDateRange, type DateRange, t
 import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
 import { createAxisPriceScale, createPriceScale, type AxisPriceScale, type PriceScaleOptions } from './price-scale'
 import { createChartEvents, type ChartEvent, type ChartEventClickCallback } from './chart-event'
+import { createAlertRules, createReplayConfig, createReplayData, getAlertEvents, type AlertEvent, type AlertRule, type ReplayConfig, type ReplayState } from './replay-alert'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: Omit<ChartPro, 'destroy'>) => void
@@ -126,6 +127,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const chartEventGroupId = '__pro_chart_events'
   let requestedDateRange: DateRange | null = null
   let resolveDateRange: ((success: boolean) => void) | null = null
+  const [replayState, setReplayState] = createSignal<ReplayState>({ status: 'idle', config: null, cursor: null })
+  const [alertRules, setAlertRules] = createSignal<AlertRule[]>([])
+  const alertCallbacks = new Set<(event: AlertEvent) => void>()
+  const alertTriggered = new Set<string>()
+  let previousAlertClose: number | null = null
+  let replayData: KLineData[] | null = null
+  let replayTimer: ReturnType<typeof setInterval> | null = null
 
   const [indicatorSettingModalParams, setIndicatorSettingModalParams] = createSignal({
     visible: false, indicatorName: '', paneId: '', calcParams: [] as Array<any>
@@ -328,6 +336,78 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     return true
   }
 
+  const clearReplayTimer = (): void => {
+    if (replayTimer !== null) clearInterval(replayTimer)
+    replayTimer = null
+  }
+
+  const evaluateAlerts = (data: KLineData): void => {
+    const events = getAlertEvents(alertRules(), previousAlertClose, data, alertTriggered)
+    if (Number.isFinite(data.close)) previousAlertClose = data.close
+    events.forEach(event => alertCallbacks.forEach(callback => callback(event)))
+  }
+
+  const stopReplay = (): void => {
+    clearReplayTimer()
+    replayData = null
+    previousAlertClose = null
+    setReplayState({ status: 'idle', config: null, cursor: null })
+    widget?.resetData()
+  }
+
+  const pauseReplay = (): boolean => {
+    if (replayState().status !== 'playing') return false
+    clearReplayTimer()
+    setReplayState(state => ({ ...state, status: 'paused' }))
+    return true
+  }
+
+  const advanceReplay = (): void => {
+    if (replayData === null) return
+    const state = replayState()
+    const next = (state.cursor ?? 0) + 1
+    if (next >= replayData.length) {
+      clearReplayTimer()
+      setReplayState(current => ({ ...current, status: 'ended' }))
+      return
+    }
+    evaluateAlerts(replayData[next])
+    setReplayState(current => ({ ...current, cursor: next }))
+    widget?.resetData()
+    if (next === replayData.length - 1) {
+      clearReplayTimer()
+      setReplayState(current => ({ ...current, status: 'ended' }))
+    }
+  }
+
+  const playReplay = (): boolean => {
+    const state = replayState()
+    if (replayData === null || state.status !== 'paused' || state.config === null) return false
+    setReplayState(current => ({ ...current, status: 'playing' }))
+    replayTimer = setInterval(advanceReplay, Math.max(50, 1000 / (state.config.speed ?? 1)))
+    return true
+  }
+
+  const startReplay = async (value: ReplayConfig): Promise<boolean> => {
+    const config = createReplayConfig(value)
+    if (config === null || !widget) return false
+    clearReplayTimer()
+    try {
+      const data = createReplayData(await props.datafeed.getHistoryKLineData(symbol(), period(), config.from, config.to)).filter(item => item.timestamp >= config.from && item.timestamp <= config.to)
+      if (data.length === 0) return false
+      replayData = data
+      const requestedCursor = config.cursor
+      const cursor = requestedCursor === undefined ? 0 : Math.max(0, data.findIndex(item => item.timestamp >= requestedCursor))
+      previousAlertClose = data[cursor]?.close ?? null
+      setReplayState({ status: 'paused', config: { ...config, cursor: data[cursor]!.timestamp }, cursor })
+      widget.resetData()
+      return true
+    } catch (_) {
+      setReplayState({ status: 'error', config, cursor: null })
+      return false
+    }
+  }
+
   const setDateRange = (range: DateRange): Promise<boolean> => {
     if (!isDateRange(range) || !widget) return Promise.resolve(false)
     const data = widget.getDataList()
@@ -394,12 +474,14 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const exportWorkspace = (): Workspace => {
     const chartStyles = (widget?.getStyles() ?? {}) as Styles
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: getDrawingOverlays(), priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })) }
+    const state = replayState()
+    const replay = state.config === null ? undefined : { ...state.config, ...(state.cursor === null || replayData === null ? {} : { cursor: replayData[state.cursor]?.timestamp }) }
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: getDrawingOverlays(), priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
     if (!isWorkspace(workspace) || !widget) return false
-    clearComparison(); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
+    clearComparison(); stopReplay(); setAlertRules(createAlertRules(workspace.alerts)); const replay = createReplayConfig(workspace.replay); if (replay !== null) setReplayState({ status: 'paused', config: replay, cursor: null }); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
     widget.removeIndicator(); widget.removeOverlay()
     workspace.indicators.forEach(template => {
       if (!isIndicatorTemplate(template)) return
@@ -472,6 +554,17 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getVisibleTimeRange,
     goToDate,
     setDateRange,
+    startReplay,
+    playReplay,
+    pauseReplay,
+    stopReplay,
+    getReplayState: () => {
+      const state = replayState()
+      return { status: state.status, cursor: state.cursor, config: state.config === null ? null : { ...state.config } }
+    },
+    setAlertRules: rules => { alertTriggered.clear(); previousAlertClose = null; setAlertRules(createAlertRules(rules)) },
+    getAlertRules: () => alertRules().map(rule => ({ ...rule })),
+    onAlert: callback => { alertCallbacks.add(callback); return () => { alertCallbacks.delete(callback) } },
     getBarCountdown: getCurrentBarCountdown,
     setChartType: updateChartType,
     getChartType: () => chartType(),
@@ -626,14 +719,20 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       priceUnitContainer?.appendChild(priceUnitDom)
 
       let dataRequestId = 0
+      let liveSubscribed = false
       const dataLoader: DataLoader = {
         getBars: async ({ type, timestamp, symbol, period, callback }) => {
           const requestId = ++dataRequestId
           const dateRangeRequest = type === 'init' && requestedDateRange !== null
+          const replayRequest = type === 'init' && replayData !== null
           if (type === 'init') {
             setLoadingVisible(true)
           }
           try {
+            if (replayRequest && replayData !== null) {
+              callback(replayData.slice(0, (replayState().cursor ?? 0) + 1), { forward: false, backward: false })
+              return
+            }
             let from: number
             let to: number
             if (type === 'init' && requestedDateRange !== null) {
@@ -674,11 +773,20 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           }
         },
         subscribeBar: ({ symbol, period, callback }) => {
-          props.datafeed.subscribe(symbol as unknown as SymbolInfo, toDatafeedPeriod(period), callback)
+          if (replayData === null) {
+            liveSubscribed = true
+            props.datafeed.subscribe(symbol as unknown as SymbolInfo, toDatafeedPeriod(period), data => {
+              evaluateAlerts(data)
+              callback(data)
+            })
+          }
         },
         unsubscribeBar: ({ symbol, period }) => {
           ++dataRequestId
-          props.datafeed.unsubscribe(symbol as unknown as SymbolInfo, toDatafeedPeriod(period))
+          if (liveSubscribed) {
+            liveSubscribed = false
+            props.datafeed.unsubscribe(symbol as unknown as SymbolInfo, toDatafeedPeriod(period))
+          }
         }
       }
       widget.setDataLoader(dataLoader)
@@ -748,6 +856,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   })
 
   onCleanup(() => {
+    clearReplayTimer()
     clearComparison()
     window.removeEventListener('resize', documentResize)
     dispose(widgetRef!)

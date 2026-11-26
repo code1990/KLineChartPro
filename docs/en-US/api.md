@@ -102,6 +102,24 @@ Gets the timestamps of the first and last visible bars, or moves to the nearest 
 ```
 Loads and navigates to an explicit epoch-millisecond range. It only navigates when the range is already loaded; otherwise it reloads through the existing `Datafeed.getHistoryKLineData()` and public core `resetData()` path. Invalid ranges, empty data, and datafeed failures return `false`; it never infers a trading calendar or closed dates.
 
+### startReplay(config) / playReplay() / pauseReplay() / stopReplay() / getReplayState()
+```typescript
+(config: ReplayConfig) => Promise<boolean>
+() => boolean
+() => boolean
+() => void
+() => ReplayState
+```
+Runs a local cached replay from a finite Datafeed history range. It starts `paused`, advances one bar at a time at `speed`, and ends in `ended`; stopping clears the cache and restores the regular live subscription. No live bar is subscribed while replay is active. Workspace stores only config and cursor and always restores `paused`, without automatically loading or playing.
+
+### setAlertRules(rules) / getAlertRules() / onAlert(callback)
+```typescript
+(rules: AlertRule[]) => void
+() => AlertRule[]
+(callback: (event: AlertEvent) => void) => () => void
+```
+The first version supports close-price `crossUp` and `crossDown` only. The first value establishes a baseline, and a rule may fire once per timestamp. Events only call the local host callback; no notification or network request is sent.
+
 ### getBarCountdown()
 ```typescript
 () => Promise<number | null>

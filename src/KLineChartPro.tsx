@@ -27,6 +27,7 @@ import type { DateRange, VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
+import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-alert'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -238,6 +239,15 @@ export default class KLineChartPro implements ChartPro {
   setDateRange (range: DateRange): Promise<boolean> {
     return this._chartApi!.setDateRange(range)
   }
+
+  startReplay (config: ReplayConfig): Promise<boolean> { return this._chartApi!.startReplay(config) }
+  playReplay (): boolean { return this._chartApi!.playReplay() }
+  pauseReplay (): boolean { return this._chartApi!.pauseReplay() }
+  stopReplay (): void { this._chartApi!.stopReplay() }
+  getReplayState (): ReplayState { return this._chartApi!.getReplayState() }
+  setAlertRules (rules: AlertRule[]): void { this._chartApi!.setAlertRules(rules) }
+  getAlertRules (): AlertRule[] { return this._chartApi!.getAlertRules() }
+  onAlert (callback: (event: AlertEvent) => void): () => void { return this._chartApi!.onAlert(callback) }
 
   getBarCountdown (): Promise<number | null> {
     return this._chartApi!.getBarCountdown()

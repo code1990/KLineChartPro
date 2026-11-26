@@ -4,6 +4,7 @@ import type { IndicatorTemplate } from './indicator-template'
 import type { Period, ProCssVariables, SymbolInfo } from './types'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent } from './chart-event'
+import type { AlertRule, ReplayConfig } from './replay-alert'
 
 export interface WorkspaceOverlay {
   name: string
@@ -31,6 +32,8 @@ export interface Workspace {
   priceScale?: PriceScaleOptions
   priceScales?: AxisPriceScale[]
   chartEvents?: ChartEvent[]
+  replay?: ReplayConfig
+  alerts?: AlertRule[]
 }
 
 export function createWorkspaceOverlay (overlay: Overlay): WorkspaceOverlay | null {

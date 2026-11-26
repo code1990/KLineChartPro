@@ -31,6 +31,7 @@ import { ChartType } from './chart-type'
 import { PriceScaleMode, PriceScaleOptions } from './price-scale'
 import { ChartEvent, ChartEventClickCallback, ChartEventType } from './chart-event'
 import { ChartSyncGroup } from './chart-sync-group'
+import { AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus } from './replay-alert'
 
 import './index.less'
 
@@ -44,5 +45,5 @@ export {
 }
 
 export type {
-  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, Workspace, ComparisonSeries, ComparisonSeriesOptions, DateRange, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions, ChartEvent, ChartEventClickCallback, ChartEventType
+  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, Workspace, ComparisonSeries, ComparisonSeriesOptions, DateRange, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions, ChartEvent, ChartEventClickCallback, ChartEventType, AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus
 }

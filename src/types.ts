@@ -22,6 +22,7 @@ import type { DateRange, VisibleTimeRange } from './time-navigation'
 import type { ChartType } from './chart-type'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
+import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-alert'
 
 export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-primary-color' |
@@ -121,6 +122,14 @@ export interface ChartPro {
   getVisibleTimeRange(): VisibleTimeRange | null
   goToDate(timestamp: number): boolean
   setDateRange(range: DateRange): Promise<boolean>
+  startReplay(config: ReplayConfig): Promise<boolean>
+  playReplay(): boolean
+  pauseReplay(): boolean
+  stopReplay(): void
+  getReplayState(): ReplayState
+  setAlertRules(rules: AlertRule[]): void
+  getAlertRules(): AlertRule[]
+  onAlert(callback: (event: AlertEvent) => void): () => void
   getBarCountdown(): Promise<number | null>
   setChartType(type: ChartType): void
   getChartType(): ChartType

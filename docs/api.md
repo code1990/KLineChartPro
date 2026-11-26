@@ -102,6 +102,24 @@ if (drawing) {
 ```
 按 epoch 毫秒加载并定位一个明确的日期范围。范围已经在内存中时仅定位；否则通过既有 `Datafeed.getHistoryKLineData()` 和核心公开 `resetData()` 重载。无效范围、空数据或数据源失败返回 `false`；不会推断交易日历或休市日。
 
+### startReplay(config) / playReplay() / pauseReplay() / stopReplay() / getReplayState()
+```typescript
+(config: ReplayConfig) => Promise<boolean>
+() => boolean
+() => boolean
+() => void
+() => ReplayState
+```
+以 Datafeed 返回的有限历史范围做本地缓存回放。开始后停在 `paused`，播放按 `speed` 逐根推进，完成后为 `ended`；停止会清缓存并恢复普通实时订阅。回放期间不注册实时 bar。Workspace 只保存配置和 cursor，导入后始终为 `paused`，不会自动请求或播放。
+
+### setAlertRules(rules) / getAlertRules() / onAlert(callback)
+```typescript
+(rules: AlertRule[]) => void
+() => AlertRule[]
+(callback: (event: AlertEvent) => void) => () => void
+```
+首版只支持 close 价格 `crossUp`、`crossDown`。首个值仅建立基准；同一规则和时间戳至多触发一次。触发只调用宿主本地回调，不发送通知或网络请求。
+
 ### getBarCountdown()
 ```typescript
 () => Promise<number | null>
