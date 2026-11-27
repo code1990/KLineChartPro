@@ -102,10 +102,33 @@ export interface ChartLegendOption {
   data?: ChartLegendOptionItem[]
 }
 
+// mirrors the core toolbox allow-list; no custom script or icon fields.
+export type ChartToolboxFeatureName = 'saveAsImage' | 'restore' | 'zoomIn' | 'zoomOut' | 'clearOverlays'
+
+export interface ChartToolboxFeatureItem {
+  show?: boolean
+  title?: string
+}
+
+export interface ChartToolboxOption {
+  show?: boolean
+  left?: number | string
+  top?: number | string
+  right?: number | string
+  bottom?: number | string
+  zlevel?: number
+  z?: number
+  orient?: 'horizontal' | 'vertical'
+  itemGap?: number
+  textStyle?: ChartTextStyle
+  feature?: Partial<Record<ChartToolboxFeatureName, ChartToolboxFeatureItem>>
+}
+
 export interface ChartOption {
   textStyle?: ChartTextStyle
   title?: ChartTitleOption
   legend?: ChartLegendOption
+  toolbox?: ChartToolboxOption
   dataZoom?: ChartDataZoomOption
   tooltip?: ChartTooltipOption
   axisPointer?: ChartAxisPointerOption
