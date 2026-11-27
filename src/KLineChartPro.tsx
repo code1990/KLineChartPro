@@ -18,7 +18,7 @@ import { utils, type Nullable, type DeepPartial, type Styles, type Crosshair } f
 
 import ChartProComponent from './ChartProComponent'
 
-import { SymbolInfo, Period, ChartPro, ChartProOptions, ProCssVariables } from './types'
+import { SymbolInfo, Period, ChartPro, ChartProOptions, ProCssVariables, type ChartOption, type SetChartOptionOptions } from './types'
 import type { IndicatorTemplate } from './indicator-template'
 import type { DrawingObject } from './drawing-object'
 import type { Workspace, WorkspaceOverlay } from './workspace'
@@ -55,6 +55,7 @@ export default class KLineChartPro implements ChartPro {
         <ChartProComponent
           ref={(chart: Omit<ChartPro, 'destroy'>) => { this._chartApi = chart }}
           styles={options.styles ?? {}}
+          option={options.option ?? {}}
           chartType={options.chartType ?? 'candlestick'}
           priceScale={options.priceScale ?? {}}
           chartEvents={options.chartEvents ?? []}
@@ -110,6 +111,14 @@ export default class KLineChartPro implements ChartPro {
 
   getTheme (): string {
     return this._chartApi!.getTheme()
+  }
+
+  setOption (option: ChartOption, options?: SetChartOptionOptions): boolean {
+    return this._chartApi!.setOption(option, options)
+  }
+
+  getOption (): ChartOption {
+    return this._chartApi!.getOption()
   }
 
   setStyles(styles: DeepPartial<Styles>): void {

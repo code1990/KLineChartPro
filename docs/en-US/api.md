@@ -62,11 +62,14 @@ if (drawing) {
 
 The `☷` button in the drawing bar opens the same object list. Right-click a completed, unlocked drawing to show a menu for show/hide, lock/unlock, or remove. Unlock a locked drawing from the object list. Copying, sorting, undo/redo, and cross-chart synchronization are not included.
 
++ `option` can pass `ChartOption`, the currently supported serializable core Option subset, at construction. The first supported component is the core single `title`; it is hidden by default and does not change existing Pro pages.
+
 ### exportWorkspace()
 ```typescript
 () => Workspace
 ```
 Exports a JSON-serializable v1 workspace containing the symbol, period, theme, locale, timezone, chart styles, Pro CSS variables, completed indicators, and completed drawings.
+When the core Option is non-empty, it also includes the serializable `option` (for example, title). Importing an old workspace without that field clears the current core Option. An invalid Option never reaches the core and falls back to an empty Option during import.
 
 ### destroy()
 ```typescript
@@ -174,6 +177,13 @@ Synchronizes existing Pro instances' symbol, period, and complete visible time r
 + `datafeed` Data access API implementation
 
 ## Chart API
+### setOption(option, options?) / getOption()
+```typescript
+(option: ChartOption, options?: SetChartOptionOptions) => boolean
+() => ChartOption
+```
+Proxies the public core Option API. Title is currently available; success returns `true`, while invalid Option returns `false` and preserves the current value. `getOption()` returns a copy. Pro does not duplicate title rendering or add a title editor.
+
 ### setTheme(theme)
 ```typescript
 (theme: string) => void

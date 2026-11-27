@@ -31,7 +31,7 @@ import {
 
 import { translateTimezone } from './widget/timezone-modal/data'
 
-import { SymbolInfo, Period, ChartProOptions, ChartPro, ProCssVariables } from './types'
+import { SymbolInfo, Period, ChartProOptions, ChartPro, ProCssVariables, type ChartOption, type SetChartOptionOptions } from './types'
 import { createIndicatorTemplate, isIndicatorTemplate, type IndicatorTemplate } from './indicator-template'
 import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './drawing-object'
 import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
@@ -46,6 +46,8 @@ import { createAlertRules, createReplayConfig, createReplayData, getAlertEvents,
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: Omit<ChartPro, 'destroy'>) => void
 }
+
+type CoreOptionApi = Pick<ChartPro, 'setOption' | 'getOption'>
 
 function createTooltipFeature (id: string, code: string, marginLeft: number, color: string) {
   return {
@@ -520,7 +522,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     const chartStyles = (widget?.getStyles() ?? {}) as Styles
     const state = replayState()
     const replay = state.config === null ? undefined : { ...state.config, ...(state.cursor === null || replayData === null ? {} : { cursor: replayData[state.cursor]?.timestamp }) }
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: getDrawingOverlays(), priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
+    const option = (widget as unknown as CoreOptionApi | null)?.getOption() ?? {}
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: getDrawingOverlays(), priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
@@ -530,6 +533,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       return comparison === null || comparison.symbol.ticker === workspace.symbol.ticker ? [] : [comparison]
     }).filter((comparison, index, values) => index === values.findIndex(item => item.symbol.ticker === comparison.symbol.ticker)).slice(0, MAX_COMPARISON_SERIES)
     clearComparisons(); stopReplay(); setAlertRules(createAlertRules(workspace.alerts)); const replay = createReplayConfig(workspace.replay); if (replay !== null) setReplayState({ status: 'paused', config: replay, cursor: null }); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
+    const optionApi = widget as unknown as CoreOptionApi
+    if (!optionApi.setOption(workspace.option ?? {}, { notMerge: true })) optionApi.setOption({}, { notMerge: true })
     widget.removeIndicator(); widget.removeOverlay()
     workspace.indicators.forEach(template => {
       if (!isIndicatorTemplate(template)) return
@@ -551,6 +556,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   props.ref({
+    setOption: (option: ChartOption, options?: SetChartOptionOptions): boolean => (widget as unknown as CoreOptionApi | null)?.setOption(option, options) ?? false,
+    getOption: (): ChartOption => (widget as unknown as CoreOptionApi | null)?.getOption() ?? {},
     setTheme: updateTheme,
     getTheme: () => theme(),
     setStyles,
@@ -748,6 +755,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     })
 
     if (widget) {
+      ;(widget as unknown as CoreOptionApi).setOption(props.option, { notMerge: true })
       updateChartType(chartType())
       updatePriceScale(priceScale())
       updateChartEvents(chartEvents())

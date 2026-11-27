@@ -62,11 +62,14 @@ if (drawing) {
 
 绘图栏的 `☷` 按钮可打开同样的对象列表。已完成且未锁定的绘图对象可右键打开菜单，执行显示/隐藏、锁定/解锁或删除；锁定后请通过对象列表解锁。暂不包含对象复制、排序、撤销/重做或跨图表同步。
 
++ `option` 可在创建时传入 `ChartOption`（当前支持的可序列化核心 Option 子集）。首版实际支持核心已发布的单 `title`；默认隐藏，不会改变既有 Pro 页面。
+
 ### exportWorkspace()
 ```typescript
 () => Workspace
 ```
 导出可 JSON 序列化的 v1 工作区，包含 symbol、period、主题、语言、时区、图表样式、Pro CSS 变量、已完成指标和已完成绘图。
+如果核心 Option 非空，也会包含可序列化的 `option`（例如 title）；旧工作区缺失该字段时导入会清空当前核心 Option。非法 Option 不会进入核心，且导入回退为空 Option。
 
 ### destroy()
 ```typescript
@@ -174,6 +177,13 @@ group.destroy()
 + `datafeed` 数据接入api实现
 
 ## 图表API
+### setOption(option, options?) / getOption()
+```typescript
+(option: ChartOption, options?: SetChartOptionOptions) => boolean
+() => ChartOption
+```
+透传核心公开 Option API。当前可用 title；成功返回 `true`，非法 Option 返回 `false` 且保持原值。`getOption()` 返回副本。Pro 不复制 title 渲染，也不提供 title 编辑面板。
+
 ### setTheme(theme)
 ```typescript
 (theme: string) => void

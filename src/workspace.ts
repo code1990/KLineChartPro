@@ -1,7 +1,7 @@
 import type { DeepPartial, Overlay, Point, Styles } from 'klinecharts'
 
 import type { IndicatorTemplate } from './indicator-template'
-import type { Period, ProCssVariables, SymbolInfo } from './types'
+import type { ChartOption, Period, ProCssVariables, SymbolInfo } from './types'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent } from './chart-event'
 import type { AlertRule, ReplayConfig } from './replay-alert'
@@ -36,6 +36,7 @@ export interface Workspace {
   replay?: ReplayConfig
   alerts?: AlertRule[]
   comparisons?: ComparisonSeries[]
+  option?: ChartOption
 }
 
 export function createWorkspaceOverlay (overlay: Overlay): WorkspaceOverlay | null {

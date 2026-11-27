@@ -37,6 +37,46 @@ export type ProCssVariables = Partial<Record<
   string | null
 >>
 
+// shortcut: mirrors the supported core Option subset until core exposes standalone Option types.
+export interface ChartTextStyle {
+  color?: string
+  fontStyle?: 'normal' | 'italic' | 'oblique'
+  fontWeight?: 'normal' | 'bold' | 'bolder' | 'lighter' | number
+  fontFamily?: string
+  fontSize?: number
+  lineHeight?: number
+  align?: 'left' | 'center' | 'right'
+  verticalAlign?: 'top' | 'middle' | 'bottom'
+}
+
+export interface ChartTitleOption {
+  show?: boolean
+  left?: number | string
+  top?: number | string
+  right?: number | string
+  bottom?: number | string
+  zlevel?: number
+  z?: number
+  text?: string
+  subtext?: string
+  textAlign?: 'left' | 'center' | 'right'
+  textVerticalAlign?: 'top' | 'middle' | 'bottom'
+  padding?: number | [number] | [number, number] | [number, number, number, number]
+  itemGap?: number
+  textStyle?: ChartTextStyle
+  subtextStyle?: ChartTextStyle
+}
+
+export interface ChartOption {
+  textStyle?: ChartTextStyle
+  title?: ChartTitleOption
+}
+
+export interface SetChartOptionOptions {
+  notMerge?: boolean
+  replaceMerge?: Array<keyof ChartOption>
+}
+
 export interface SymbolInfo {
   ticker: string
   name?: string
@@ -68,6 +108,7 @@ export interface Datafeed {
 
 export interface ChartProOptions {
   container: string | HTMLElement
+  option?: ChartOption
   styles?: DeepPartial<Styles>
   chartType?: ChartType
   priceScale?: Partial<PriceScaleOptions>
@@ -88,6 +129,8 @@ export interface ChartProOptions {
 
 export interface ChartPro {
   destroy(): void
+  setOption(option: ChartOption, options?: SetChartOptionOptions): boolean
+  getOption(): ChartOption
   setTheme(theme: string): void
   getTheme(): string
   setStyles(styles: DeepPartial<Styles>): void
