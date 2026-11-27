@@ -62,7 +62,7 @@ if (drawing) {
 
 绘图栏的 `☷` 按钮可打开同样的对象列表。已完成且未锁定的绘图对象可右键打开菜单，执行显示/隐藏、锁定/解锁或删除；锁定后请通过对象列表解锁。暂不包含对象复制、排序、撤销/重做或跨图表同步。
 
-+ `option` 可在创建时传入 `ChartOption`（当前支持的可序列化核心 Option 子集）。首版实际支持核心已发布的单 `title`；默认隐藏，不会改变既有 Pro 页面。
++ `option` 可在创建时传入 `ChartOption`（当前支持的可序列化核心 Option 子集）：单 `title`、索引范围 `dataZoom`、`tooltip.show` 和 `axisPointer.show/horizontal/vertical`。title 默认隐藏；未配置 Option 不会改变既有 Pro 页面。
 
 ### exportWorkspace()
 ```typescript
@@ -182,7 +182,7 @@ group.destroy()
 (option: ChartOption, options?: SetChartOptionOptions) => boolean
 () => ChartOption
 ```
-透传核心公开 Option API。当前可用 title；成功返回 `true`，非法 Option 返回 `false` 且保持原值。`getOption()` 返回副本。Pro 不复制 title 渲染，也不提供 title 编辑面板。
+透传核心公开 Option API。当前可用 title、dataZoom、tooltip 和 axisPointer；成功返回 `true`，非法 Option 返回 `false` 且保持原值。`getOption()` 返回副本。Pro 不复制核心渲染，也不提供这些组件的编辑面板。
 
 ### setTheme(theme)
 ```typescript

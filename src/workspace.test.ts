@@ -14,6 +14,6 @@ describe('workspace', () => {
     expect(isWorkspace({ ...workspace, theme: undefined })).toBe(false)
     expect(isWorkspace({ version: 2, indicators: [], overlays: [] })).toBe(false)
     expect(isWorkspace({ ...workspace, comparisons: [{ symbol: { ticker: 'ETH' }, color: '#fff', visible: true }] })).toBe(true)
-    expect(isWorkspace({ ...workspace, option: { title: { show: true, text: 'BTC' } } })).toBe(true)
+    expect(isWorkspace({ ...workspace, option: { title: { show: true, text: 'BTC' }, dataZoom: { from: 1, to: 3 }, tooltip: { show: false }, axisPointer: { horizontal: false } } })).toBe(true)
   })
 })

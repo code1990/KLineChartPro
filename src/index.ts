@@ -21,7 +21,7 @@ import KLineChartPro from './KLineChartPro'
 
 import { load } from './i18n'
 
-import { Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, ProCssVariables, ChartOption, ChartTextStyle, ChartTitleOption, SetChartOptionOptions } from './types'
+import { Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, ProCssVariables, ChartAxisPointerOption, ChartDataZoomOption, ChartOption, ChartTextStyle, ChartTitleOption, ChartTooltipOption, SetChartOptionOptions } from './types'
 import { IndicatorTemplate } from './indicator-template'
 import { DrawingObject } from './drawing-object'
 import { Workspace } from './workspace'
@@ -45,5 +45,5 @@ export {
 }
 
 export type {
-  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, ChartOption, ChartTextStyle, ChartTitleOption, SetChartOptionOptions, Workspace, ComparisonSeries, ComparisonSeriesOptions, DateRange, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions, ChartEvent, ChartEventClickCallback, ChartEventType, AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus
+  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, ChartAxisPointerOption, ChartDataZoomOption, ChartOption, ChartTextStyle, ChartTitleOption, ChartTooltipOption, SetChartOptionOptions, Workspace, ComparisonSeries, ComparisonSeriesOptions, DateRange, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions, ChartEvent, ChartEventClickCallback, ChartEventType, AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus
 }

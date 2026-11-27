@@ -67,9 +67,27 @@ export interface ChartTitleOption {
   subtextStyle?: ChartTextStyle
 }
 
+export interface ChartDataZoomOption {
+  from?: number
+  to?: number
+}
+
+export interface ChartTooltipOption {
+  show?: boolean
+}
+
+export interface ChartAxisPointerOption {
+  show?: boolean
+  horizontal?: boolean
+  vertical?: boolean
+}
+
 export interface ChartOption {
   textStyle?: ChartTextStyle
   title?: ChartTitleOption
+  dataZoom?: ChartDataZoomOption
+  tooltip?: ChartTooltipOption
+  axisPointer?: ChartAxisPointerOption
 }
 
 export interface SetChartOptionOptions {

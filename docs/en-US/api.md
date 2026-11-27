@@ -62,7 +62,7 @@ if (drawing) {
 
 The `☷` button in the drawing bar opens the same object list. Right-click a completed, unlocked drawing to show a menu for show/hide, lock/unlock, or remove. Unlock a locked drawing from the object list. Copying, sorting, undo/redo, and cross-chart synchronization are not included.
 
-+ `option` can pass `ChartOption`, the currently supported serializable core Option subset, at construction. The first supported component is the core single `title`; it is hidden by default and does not change existing Pro pages.
++ `option` can pass `ChartOption`, the currently supported serializable core Option subset, at construction: one `title`, index-range `dataZoom`, `tooltip.show`, and `axisPointer.show/horizontal/vertical`. Title is hidden by default; an omitted Option does not change existing Pro pages.
 
 ### exportWorkspace()
 ```typescript
@@ -182,7 +182,7 @@ Synchronizes existing Pro instances' symbol, period, and complete visible time r
 (option: ChartOption, options?: SetChartOptionOptions) => boolean
 () => ChartOption
 ```
-Proxies the public core Option API. Title is currently available; success returns `true`, while invalid Option returns `false` and preserves the current value. `getOption()` returns a copy. Pro does not duplicate title rendering or add a title editor.
+Proxies the public core Option API. Title, dataZoom, tooltip, and axisPointer are currently available; success returns `true`, while invalid Option returns `false` and preserves the current value. `getOption()` returns a copy. Pro does not duplicate core rendering or add component editors.
 
 ### setTheme(theme)
 ```typescript
