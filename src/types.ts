@@ -82,9 +82,30 @@ export interface ChartAxisPointerOption {
   vertical?: boolean
 }
 
+export type ChartLegendTargetType = 'indicator' | 'overlay'
+
+export interface ChartLegendOptionItem {
+  type: ChartLegendTargetType
+  id?: string
+  name?: string
+  selected?: boolean
+}
+
+export interface ChartLegendOption {
+  show?: boolean
+  left?: number | string
+  top?: number | string
+  right?: number | string
+  bottom?: number | string
+  zlevel?: number
+  z?: number
+  data?: ChartLegendOptionItem[]
+}
+
 export interface ChartOption {
   textStyle?: ChartTextStyle
   title?: ChartTitleOption
+  legend?: ChartLegendOption
   dataZoom?: ChartDataZoomOption
   tooltip?: ChartTooltipOption
   axisPointer?: ChartAxisPointerOption
