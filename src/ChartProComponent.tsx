@@ -16,7 +16,7 @@ import { createSignal, createEffect, onMount, Show, onCleanup, startTransition, 
 
 import {
   init, dispose, utils, type Nullable, type Chart, type OverlayMode, type Styles,
-  registerIndicator, type Crosshair, type DataLoader, type Indicator, type IndicatorTemplate as CoreIndicatorTemplate, type KLineData, type OverlayCreate, type OverlayEvent
+  registerIndicator, type Crosshair, type DataLoader, type Indicator, type IndicatorTemplate as CoreIndicatorTemplate, type KLineData, type LegendToggleActionPayload, type OverlayCreate, type OverlayEvent
 } from 'klinecharts'
 
 import lodashSet from 'lodash/set'
@@ -37,6 +37,7 @@ import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './dr
 import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
 import { createWorkspaceOverlay, isWorkspace, type Workspace, type WorkspaceOverlay } from './workspace'
 import { createComparisonSeries, createComparisonValues, MAX_COMPARISON_SERIES, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
+import { getComparisonTickerByLegendId, mergeComparisonLegendData, stripComparisonLegendData } from './financial-legend'
 import { createVisibleTimeRange, getBarCountdown, isDateRange, type DateRange, type VisibleTimeRange } from './time-navigation'
 import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
 import { createAxisPriceScale, createPriceScale, type AxisPriceScale, type PriceScaleOptions } from './price-scale'
@@ -47,7 +48,10 @@ export interface ChartProComponentProps extends Required<Omit<ChartProOptions, '
   ref: (chart: Omit<ChartPro, 'destroy'>) => void
 }
 
-type CoreOptionApi = Pick<ChartPro, 'setOption' | 'getOption'>
+type CoreOptionApi = Pick<ChartPro, 'setOption' | 'getOption'> & {
+  subscribeAction: (type: 'onLegendToggle', callback: (data?: unknown) => void) => void
+  unsubscribeAction: (type: 'onLegendToggle', callback?: (data?: unknown) => void) => void
+}
 
 function createTooltipFeature (id: string, code: string, marginLeft: number, color: string) {
   return {
@@ -127,6 +131,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const comparisons = new Map<string, ComparisonSeries & { indicatorId: string, data: KLineData[], slot: number, name: string }>()
   let pendingComparisons: ComparisonSeries[] | null = null
+  const comparisonLegendIds = new Map<string, string>()
+  let syncingLegend = false
   const chartEventCallbacks = new Set<ChartEventClickCallback>()
   const chartEventGroupId = '__pro_chart_events'
   let requestedDateRange: DateRange | null = null
@@ -278,11 +284,23 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     if (removed) {
       props.datafeed.unsubscribe(symbol, period())
       comparisons.delete(comparison.symbol.ticker)
+      syncComparisonLegend()
     }
     return removed
   }
 
-  const getComparisons = (): ComparisonSeries[] => [...comparisons.values()].map(comparison => ({ symbol: { ...comparison.symbol }, color: comparison.color, visible: comparison.visible }))
+  const getComparisons = (): ComparisonSeries[] => {
+    const chart = widget
+    if (chart) {
+      comparisons.forEach(comparison => {
+        const indicator = chart.getIndicators({ id: comparison.indicatorId })[0]
+        if (indicator !== undefined && indicator.visible !== comparison.visible) {
+          comparison.visible = indicator.visible
+        }
+      })
+    }
+    return [...comparisons.values()].map(comparison => ({ symbol: { ...comparison.symbol }, color: comparison.color, visible: comparison.visible }))
+  }
 
   const getComparison = (): ComparisonSeries | null => getComparisons()[0] ?? null
 
@@ -296,6 +314,34 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     if (indicator?.visible !== visible) return false
     comparison.visible = visible
     return true
+  }
+
+  const syncComparisonLegend = (): void => {
+    if (syncingLegend || !widget) return
+    const optionApi = widget as unknown as CoreOptionApi
+    const option = optionApi.getOption()
+    const legend = option.legend ?? {}
+    const ids = [...comparisons.values()].map(comparison => comparison.indicatorId)
+    const stripped = stripComparisonLegendData(legend.data, [...comparisonLegendIds.values()])
+    const nextData = mergeComparisonLegendData(stripped, ids)
+    comparisonLegendIds.clear()
+    comparisons.forEach(comparison => comparisonLegendIds.set(comparison.symbol.ticker, comparison.indicatorId))
+    const previous = stripComparisonLegendData(legend.data, [])
+    if (JSON.stringify(nextData) === JSON.stringify(previous)) return
+    syncingLegend = true
+    try {
+      optionApi.setOption({ legend: { ...legend, data: nextData } })
+    } finally {
+      syncingLegend = false
+    }
+  }
+
+  const handleLegendToggle = (data?: unknown): void => {
+    const payload = data as LegendToggleActionPayload | undefined
+    if (payload === undefined || payload.type !== 'indicator' || typeof payload.id !== 'string' || typeof payload.selected !== 'boolean') return
+    const ticker = getComparisonTickerByLegendId(comparisonLegendIds, payload.id)
+    if (ticker === null || !comparisons.has(ticker)) return
+    setComparisonVisible(ticker, payload.selected)
   }
 
   const addComparison = async (comparisonSymbol: SymbolInfo, options: ComparisonSeriesOptions = {}): Promise<boolean> => {
@@ -335,6 +381,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       comparison.data = nextData
       widget?.overrideIndicator({ id: comparison.indicatorId, name, extendData: nextData })
     })
+    syncComparisonLegend()
     return true
   }
 
@@ -522,7 +569,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     const chartStyles = (widget?.getStyles() ?? {}) as Styles
     const state = replayState()
     const replay = state.config === null ? undefined : { ...state.config, ...(state.cursor === null || replayData === null ? {} : { cursor: replayData[state.cursor]?.timestamp }) }
-    const option = (widget as unknown as CoreOptionApi | null)?.getOption() ?? {}
+    const option = { ...((widget as unknown as CoreOptionApi | null)?.getOption() ?? {}) }
+    if (option.legend?.data !== undefined) {
+      option.legend = {
+        ...option.legend,
+        data: stripComparisonLegendData(option.legend.data, [...comparisonLegendIds.values()])
+      }
+    }
     return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: getDrawingOverlays(), priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
   }
 
@@ -534,7 +587,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     }).filter((comparison, index, values) => index === values.findIndex(item => item.symbol.ticker === comparison.symbol.ticker)).slice(0, MAX_COMPARISON_SERIES)
     clearComparisons(); stopReplay(); setAlertRules(createAlertRules(workspace.alerts)); const replay = createReplayConfig(workspace.replay); if (replay !== null) setReplayState({ status: 'paused', config: replay, cursor: null }); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
     const optionApi = widget as unknown as CoreOptionApi
-    if (!optionApi.setOption(workspace.option ?? {}, { notMerge: true })) optionApi.setOption({}, { notMerge: true })
+    const workspaceOption = { ...(workspace.option ?? {}) }
+    if (!optionApi.setOption(workspaceOption, { notMerge: true })) optionApi.setOption({}, { notMerge: true })
     widget.removeIndicator(); widget.removeOverlay()
     workspace.indicators.forEach(template => {
       if (!isIndicatorTemplate(template)) return
@@ -556,7 +610,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   props.ref({
-    setOption: (option: ChartOption, options?: SetChartOptionOptions): boolean => (widget as unknown as CoreOptionApi | null)?.setOption(option, options) ?? false,
+    setOption: (option: ChartOption, options?: SetChartOptionOptions): boolean => {
+      const optionApi = widget as unknown as CoreOptionApi | null
+      if (optionApi === null) return false
+      const updated = optionApi.setOption(option, options)
+      if (updated) syncComparisonLegend()
+      return updated
+    },
     getOption: (): ChartOption => (widget as unknown as CoreOptionApi | null)?.getOption() ?? {},
     setTheme: updateTheme,
     getTheme: () => theme(),
@@ -753,6 +813,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         }
       }
     })
+    ;(widget as unknown as CoreOptionApi).subscribeAction('onLegendToggle', handleLegendToggle)
 
     if (widget) {
       ;(widget as unknown as CoreOptionApi).setOption(props.option, { notMerge: true })
@@ -917,6 +978,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   onCleanup(() => {
     clearReplayTimer()
+    ;(widget as unknown as CoreOptionApi | null)?.unsubscribeAction('onLegendToggle', handleLegendToggle)
     clearComparisons()
     window.removeEventListener('resize', documentResize)
     dispose(widgetRef!)
