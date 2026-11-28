@@ -1,4 +1,4 @@
-import type { DeepPartial, Overlay, Point, Styles } from 'klinecharts'
+import { DEFAULT_ANNOTATION_GROUP, isAnnotationOption, type DeepPartial, type Overlay, type Point, type Styles } from 'klinecharts'
 
 import type { IndicatorTemplate } from './indicator-template'
 import type { ChartOption, Period, ProCssVariables, SymbolInfo } from './types'
@@ -46,6 +46,26 @@ export function createWorkspaceOverlay (overlay: Overlay): WorkspaceOverlay | nu
     points: overlay.points.map(point => ({ ...point })), visible: overlay.visible, lock: overlay.lock,
     mode: overlay.mode, styles: overlay.styles, extendData: overlay.extendData
   }
+}
+
+/**
+ * Managed annotation groups declared by a workspace option. Overlays in these
+ * groups are created by `option.annotation` on import; they must be removed
+ * from the serialized `overlays` list so each item is established only once.
+ */
+export function getManagedAnnotationGroups (option: ChartOption | undefined): string[] {
+  if (option?.annotation === undefined) return []
+  return [option.annotation.group ?? DEFAULT_ANNOTATION_GROUP]
+}
+
+export function isValidWorkspaceAnnotation (option: ChartOption | undefined): boolean {
+  return option?.annotation === undefined || isAnnotationOption(option.annotation)
+}
+
+export function filterManagedWorkspaceOverlays (overlays: WorkspaceOverlay[], managedGroups: string[]): WorkspaceOverlay[] {
+  if (managedGroups.length === 0) return overlays
+  const managed = new Set(managedGroups)
+  return overlays.filter(overlay => !managed.has(overlay.groupId))
 }
 
 export function isWorkspace (value: unknown): value is Workspace {

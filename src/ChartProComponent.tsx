@@ -35,7 +35,7 @@ import { SymbolInfo, Period, ChartProOptions, ChartPro, ProCssVariables, type Ch
 import { createIndicatorTemplate, isIndicatorTemplate, type IndicatorTemplate } from './indicator-template'
 import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './drawing-object'
 import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
-import { createWorkspaceOverlay, isWorkspace, type Workspace, type WorkspaceOverlay } from './workspace'
+import { createWorkspaceOverlay, filterManagedWorkspaceOverlays, getManagedAnnotationGroups, isValidWorkspaceAnnotation, isWorkspace, type Workspace, type WorkspaceOverlay } from './workspace'
 import { createComparisonSeries, createComparisonValues, MAX_COMPARISON_SERIES, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
 import { getComparisonTickerByLegendId, mergeComparisonLegendData, stripComparisonLegendData } from './financial-legend'
 import { createVisibleTimeRange, getBarCountdown, isDateRange, type DateRange, type VisibleTimeRange } from './time-navigation'
@@ -576,18 +576,25 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         data: stripComparisonLegendData(option.legend.data, [...comparisonLegendIds.values()])
       }
     }
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays: getDrawingOverlays(), priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
+    const managedGroups = getManagedAnnotationGroups(option)
+    const overlays = filterManagedWorkspaceOverlays(getDrawingOverlays(), managedGroups)
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
     if (!isWorkspace(workspace) || !widget) return false
+    const rawOption = workspace.option ?? {}
+    if (!isValidWorkspaceAnnotation(rawOption)) return false
     pendingComparisons = (workspace.comparisons ?? []).flatMap(value => {
       const comparison = createComparisonSeries(value)
       return comparison === null || comparison.symbol.ticker === workspace.symbol.ticker ? [] : [comparison]
     }).filter((comparison, index, values) => index === values.findIndex(item => item.symbol.ticker === comparison.symbol.ticker)).slice(0, MAX_COMPARISON_SERIES)
     clearComparisons(); stopReplay(); setAlertRules(createAlertRules(workspace.alerts)); const replay = createReplayConfig(workspace.replay); if (replay !== null) setReplayState({ status: 'paused', config: replay, cursor: null }); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
     const optionApi = widget as unknown as CoreOptionApi
-    const workspaceOption = { ...(workspace.option ?? {}) }
+    const workspaceOption = { ...rawOption }
+    const annotationOption = workspaceOption.annotation
+    delete workspaceOption.annotation
+    const managedGroups = getManagedAnnotationGroups(rawOption)
     if (!optionApi.setOption(workspaceOption, { notMerge: true })) optionApi.setOption({}, { notMerge: true })
     widget.removeIndicator(); widget.removeOverlay()
     workspace.indicators.forEach(template => {
@@ -604,7 +611,16 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       const target = createAxisPriceScale(scale)
       if (target) updateAxisPriceScale(target, target)
     })
-    workspace.overlays.forEach(overlay => { if (typeof overlay?.name === 'string' && Array.isArray(overlay.points)) createDrawingOverlay(overlay) })
+    const reservedAnnotationIds = new Set(annotationOption?.data?.flatMap(item => item.id === undefined ? [] : [item.id]) ?? [])
+    filterManagedWorkspaceOverlays(workspace.overlays, managedGroups).forEach((overlay, index) => {
+      if (typeof overlay?.name !== 'string' || !Array.isArray(overlay.points)) return
+      let id = `__klinecharts_workspace_overlay_${index}`
+      while (reservedAnnotationIds.has(id)) id += '_'
+      createDrawingOverlay({ ...overlay, id })
+    })
+    if (annotationOption !== undefined) {
+      if (!optionApi.setOption({ annotation: annotationOption })) return false
+    }
     refreshDrawingObjects()
     return true
   }

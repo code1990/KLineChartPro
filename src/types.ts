@@ -124,11 +124,32 @@ export interface ChartToolboxOption {
   feature?: Partial<Record<ChartToolboxFeatureName, ChartToolboxFeatureItem>>
 }
 
+// serializable mirror of the core annotation projection; no styles, lock,
+// zLevel, callbacks or statistic marker fields.
+export type ChartAnnotationPoint = { timestamp: number, value: number } | { dataIndex: number, value: number }
+export type ChartAnnotationItemType = 'priceLine' | 'horizontalSegment' | 'simpleTag' | 'simpleAnnotation'
+
+export interface ChartAnnotationItem {
+  type: ChartAnnotationItemType
+  id?: string
+  points: ChartAnnotationPoint[]
+  text?: string
+  visible?: boolean
+  paneId?: string
+}
+
+export interface ChartAnnotationOption {
+  show?: boolean
+  group?: string
+  data?: ChartAnnotationItem[]
+}
+
 export interface ChartOption {
   textStyle?: ChartTextStyle
   title?: ChartTitleOption
   legend?: ChartLegendOption
   toolbox?: ChartToolboxOption
+  annotation?: ChartAnnotationOption
   dataZoom?: ChartDataZoomOption
   tooltip?: ChartTooltipOption
   axisPointer?: ChartAxisPointerOption
