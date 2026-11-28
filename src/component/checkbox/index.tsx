@@ -42,6 +42,7 @@ export interface CheckboxProps {
   style?: JSX.CSSProperties | string
   checked?: boolean
   label?: JSX.Element
+  ariaLabel?: string
   onChange?: (checked: boolean) => void
 }
 
@@ -66,6 +67,7 @@ const Checkbox: Component<CheckboxProps> = props => {
       class={`klinecharts-pro-checkbox ${(innerChecked() && 'checked') || ''} ${props.class || ''}`}
       role="checkbox"
       aria-checked={innerChecked()}
+      aria-label={props.ariaLabel}
       tabIndex={0}
       onClick={toggle}
       onKeyDown={event => {

@@ -21,13 +21,22 @@ const DrawingObjectModal: Component<DrawingObjectModalProps> = props => {
           <li>
             <span>{i18n(object.name.replace(/([A-Z])/g, '_$1').replace(/^_/, '').toLowerCase(), props.locale)}</span>
             <div>
-              <button onClick={() => { props.onVisibleChange(object.id, !object.visible) }}>
+              <button
+                type="button"
+                aria-label={`${object.name} ${i18n(object.visible ? 'hide' : 'show', props.locale)}`}
+                onClick={() => { props.onVisibleChange(object.id, !object.visible) }}>
                 {i18n(object.visible ? 'hide' : 'show', props.locale)}
               </button>
-              <button onClick={() => { props.onLockChange(object.id, !object.lock) }}>
+              <button
+                type="button"
+                aria-label={`${object.name} ${i18n(object.lock ? 'unlock' : 'lock', props.locale)}`}
+                onClick={() => { props.onLockChange(object.id, !object.lock) }}>
                 {i18n(object.lock ? 'unlock' : 'lock', props.locale)}
               </button>
-              <button onClick={() => { props.onRemove(object.id) }}>{i18n('remove', props.locale)}</button>
+              <button
+                type="button"
+                aria-label={`${object.name} ${i18n('remove', props.locale)}`}
+                onClick={() => { props.onRemove(object.id) }}>{i18n('remove', props.locale)}</button>
             </div>
           </li>
         ))}

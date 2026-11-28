@@ -55,6 +55,8 @@ const Select: Component<SelectProps> = props => {
           event.preventDefault()
           setOpen(o => !o)
         } else if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
           setOpen(false)
         }
       }}
@@ -92,6 +94,7 @@ const Select: Component<SelectProps> = props => {
                         event.stopPropagation()
                         select(data)
                       } else if (event.key === 'Escape') {
+                        event.preventDefault()
                         event.stopPropagation()
                         setOpen(false)
                       }

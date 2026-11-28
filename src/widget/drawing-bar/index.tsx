@@ -24,6 +24,8 @@ import {
   Icon
 } from './icons'
 
+import i18n from '../../i18n'
+
 export interface DrawingBarProps {
   locale: string
   onDrawingItemClick: (overlay: OverlayCreate) => void
@@ -64,6 +66,18 @@ const DrawingBar: Component<DrawingBarProps> = props => {
 
   const modes = createMemo(() => createMagnetOptions(props.locale))
 
+  const togglePopover = (key: string) => {
+    setPopoverKey(current => (current === key ? '' : key))
+  }
+
+  const onPopoverKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      setPopoverKey('')
+    }
+  }
+
   return (
     <div
       class="klinecharts-pro-drawing-bar">
@@ -71,41 +85,49 @@ const DrawingBar: Component<DrawingBarProps> = props => {
         overlays().map(item => (
           <div
             class="item"
-            tabIndex={0}
-            onBlur={() => { setPopoverKey('') }}>
-            <span
-              style="width:32px;height:32px"
+            onFocusOut={event => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPopoverKey('')
+            }}
+            onKeyDown={onPopoverKeyDown}>
+            <button
+              type="button"
+              class="drawing-item-button"
+              style={{ width: '32px', height: '32px' }}
+              aria-label={String(item.list.find(option => option.key === item.icon)?.text ?? item.icon)}
               onClick={() => { props.onDrawingItemClick({ groupId: GROUP_ID, name: item.icon, visible: visible(), lock: lock(), mode: mode() as OverlayMode }) }}>
               <Icon name={item.icon} />
-            </span>
-            <div
+            </button>
+            <button
+              type="button"
               class="icon-arrow"
-              onClick={() => {
-                if (item.key === popoverKey()) {
-                  setPopoverKey('')
-                } else {
-                  setPopoverKey(item.key)
-                }
-              }}>
+              aria-label={String(i18n('drawing_options', props.locale))}
+              aria-expanded={item.key === popoverKey()}
+              onClick={() => { togglePopover(item.key) }}>
               <svg
                 class={item.key === popoverKey() ? 'rotate' : ''}
-                viewBox="0 0 4 6">
+                viewBox="0 0 4 6"
+                aria-hidden="true">
                 <path d="M1.07298,0.159458C0.827521,-0.0531526,0.429553,-0.0531526,0.184094,0.159458C-0.0613648,0.372068,-0.0613648,0.716778,0.184094,0.929388L2.61275,3.03303L0.260362,5.07061C0.0149035,5.28322,0.0149035,5.62793,0.260362,5.84054C0.505822,6.05315,0.903789,6.05315,1.14925,5.84054L3.81591,3.53075C4.01812,3.3556,4.05374,3.0908,3.92279,2.88406C3.93219,2.73496,3.87113,2.58315,3.73964,2.46925L1.07298,0.159458Z" stroke="none" stroke-opacity="0"/>
               </svg>
-            </div>
+            </button>
             {
               item.key === popoverKey() && (
                 <List class="list">
                   {
                     item.list.map(data => (
-                      <li
-                        onClick={() => {
-                          item.setter(data.key)
-                          props.onDrawingItemClick({ name: data.key, lock: lock(), mode: mode() as OverlayMode })
-                          setPopoverKey('')
-                        }}>
-                        <Icon name={data.key}/>
-                        <span style="padding-left:8px">{data.text}</span>
+                      <li>
+                        <button
+                          type="button"
+                          class="drawing-option-button"
+                          aria-label={String(data.text)}
+                          onClick={() => {
+                            item.setter(data.key)
+                            props.onDrawingItemClick({ name: data.key, lock: lock(), mode: mode() as OverlayMode })
+                            setPopoverKey('')
+                          }}>
+                          <Icon name={data.key}/>
+                          <span style={{ 'padding-left': '8px' }}>{data.text}</span>
+                        </button>
                       </li>
                     ))
                   }
@@ -117,14 +139,24 @@ const DrawingBar: Component<DrawingBarProps> = props => {
       }
       <span class="split-line"/>
       <div class="item">
-        <span class="drawing-object-list" onClick={props.onManageClick}>☷</span>
+        <button
+          type="button"
+          class="drawing-object-list"
+          aria-label={String(i18n('drawing_objects', props.locale))}
+          onClick={props.onManageClick}>☷</button>
       </div>
       <div
         class="item"
-        tabIndex={0}
-        onBlur={() => { setPopoverKey('') }}>
-        <span
-          style="width:32px;height:32px"
+        onFocusOut={event => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPopoverKey('')
+        }}
+        onKeyDown={onPopoverKeyDown}>
+        <button
+          type="button"
+          class="drawing-item-button"
+          style={{ width: '32px', height: '32px' }}
+          aria-label={String(i18n(mode(), props.locale))}
+          aria-pressed={mode() !== 'normal'}
           onClick={() => {
             let currentMode = modeIcon()
             if (mode() !== 'normal') {
@@ -138,36 +170,40 @@ const DrawingBar: Component<DrawingBarProps> = props => {
               ? (mode() === 'weak_magnet' ? <Icon name="weak_magnet" class="selected"/> : <Icon name="weak_magnet"/>) 
               : (mode() === 'strong_magnet' ? <Icon name="strong_magnet" class="selected"/> : <Icon name="strong_magnet"/>)
           }
-        </span>
-        <div
+        </button>
+        <button
+          type="button"
           class="icon-arrow"
-          onClick={() => {
-            if (popoverKey() === 'mode') {
-              setPopoverKey('')
-            } else {
-              setPopoverKey('mode')
-            }
-          }}>
+          aria-label={String(i18n('drawing_options', props.locale))}
+          aria-expanded={popoverKey() === 'mode'}
+          onClick={() => { togglePopover('mode') }}>
           <svg
             class={popoverKey() === 'mode' ? 'rotate' : ''}
-            viewBox="0 0 4 6">
+            viewBox="0 0 4 6"
+            aria-hidden="true">
             <path d="M1.07298,0.159458C0.827521,-0.0531526,0.429553,-0.0531526,0.184094,0.159458C-0.0613648,0.372068,-0.0613648,0.716778,0.184094,0.929388L2.61275,3.03303L0.260362,5.07061C0.0149035,5.28322,0.0149035,5.62793,0.260362,5.84054C0.505822,6.05315,0.903789,6.05315,1.14925,5.84054L3.81591,3.53075C4.01812,3.3556,4.05374,3.0908,3.92279,2.88406C3.93219,2.73496,3.87113,2.58315,3.73964,2.46925L1.07298,0.159458Z" stroke="none" stroke-opacity="0"/>
           </svg>
-        </div>
+        </button>
         {
           popoverKey() === 'mode' && (
             <List class="list">
               {
                 modes().map(data => (
-                  <li
-                    onClick={() => {
-                      setModeIcon(data.key)
-                      setMode(data.key)
-                      props.onModeChange(data.key)
-                      setPopoverKey('')
-                    }}>
-                    <Icon name={data.key}/>
-                    <span style="padding-left:8px">{data.text}</span>
+                  <li>
+                    <button
+                      type="button"
+                      class="drawing-option-button"
+                      aria-label={String(data.text)}
+                      aria-pressed={mode() === data.key}
+                      onClick={() => {
+                        setModeIcon(data.key)
+                        setMode(data.key)
+                        props.onModeChange(data.key)
+                        setPopoverKey('')
+                      }}>
+                      <Icon name={data.key}/>
+                      <span style={{ 'padding-left': '8px' }}>{data.text}</span>
+                    </button>
                   </li>
                 ))
               }
@@ -175,10 +211,13 @@ const DrawingBar: Component<DrawingBarProps> = props => {
           )
         }
       </div>
-      <div
-        class="item">
-        <span
-          style="width:32px;height:32px"
+      <div class="item">
+        <button
+          type="button"
+          class="drawing-item-button"
+          style={{ width: '32px', height: '32px' }}
+          aria-label={String(lock() ? i18n('unlock', props.locale) : i18n('lock', props.locale))}
+          aria-pressed={lock()}
           onClick={() => {
             const currentLock = !lock()
             setLock(currentLock)
@@ -187,12 +226,15 @@ const DrawingBar: Component<DrawingBarProps> = props => {
           {
             lock() ? <Icon name="lock"/> : <Icon name="unlock" />
           }
-        </span>
+        </button>
       </div>
-      <div
-        class="item">
-        <span
-          style="width:32px;height:32px"
+      <div class="item">
+        <button
+          type="button"
+          class="drawing-item-button"
+          style={{ width: '32px', height: '32px' }}
+          aria-label={String(visible() ? i18n('hide', props.locale) : i18n('show', props.locale))}
+          aria-pressed={visible()}
           onClick={() => {
             const v = !visible()
             setVisible(v)
@@ -201,16 +243,18 @@ const DrawingBar: Component<DrawingBarProps> = props => {
           {
             visible() ? <Icon name="visible" /> : <Icon name="invisible" />
           }
-        </span>
+        </button>
       </div>
       <span class="split-line"/>
-      <div
-        class="item">
-        <span
-          style="width:32px;height:32px"
+      <div class="item">
+        <button
+          type="button"
+          class="drawing-item-button"
+          style={{ width: '32px', height: '32px' }}
+          aria-label={String(i18n('remove', props.locale))}
           onClick={() => { props.onRemoveClick(GROUP_ID) }}>
           <Icon name="remove" />
-        </span>
+        </button>
       </div>
     </div>
   )

@@ -12,7 +12,7 @@
  * limitations under the License.
  */
 
-import { ParentComponent, ParentProps, JSX } from 'solid-js'
+import { ParentComponent, ParentProps, JSX, onCleanup, onMount } from 'solid-js'
 
 import Button, { ButtonProps } from '../button'
 
@@ -21,25 +21,64 @@ export interface ModalProps extends ParentProps {
   title?: JSX.Element
   buttons?: ButtonProps[]
   onClose?: () => void
+  /** Accessible name for the close button. Defaults to a generic label. */
+  closeLabel?: string
 }
 
+const FOCUSABLE = 'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+
 const Modal: ParentComponent<ModalProps> = (props) => {
+  let root!: HTMLDivElement
+  const previouslyFocused = typeof document === 'undefined' ? null : document.activeElement as HTMLElement | null
+
+  const close = () => props.onClose?.()
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
+  }
+
+  onMount(() => {
+    queueMicrotask(() => {
+      const first = root?.querySelector<HTMLElement>('.content-container')?.querySelector<HTMLElement>(FOCUSABLE) ?? root?.querySelector<HTMLElement>('.close-icon')
+      if (first !== undefined && first !== null && first.isConnected && typeof first.focus === 'function') first.focus()
+    })
+  })
+
+  onCleanup(() => {
+    if (previouslyFocused?.isConnected === true && typeof previouslyFocused.focus === 'function') {
+      previouslyFocused.focus()
+    }
+  })
+
   return (
     <div
-      class="klinecharts-pro-modal">
+      ref={root}
+      class="klinecharts-pro-modal"
+      role="dialog"
+      aria-modal="true"
+      onKeyDown={onKeyDown}>
       <div
         style={{ width: `${props.width ?? 400}px` }}
         class="inner">
         <div
           class="title-container">
           {props.title}
-          <svg
+          <button
+            type="button"
             class="close-icon"
-            viewBox="0 0 1024 1024"
-            onClick={props.onClose}>
-            <path
-              d="M934.184927 199.723787 622.457206 511.452531l311.727721 311.703161c14.334473 14.229073 23.069415 33.951253 23.069415 55.743582 0 43.430138-35.178197 78.660524-78.735226 78.660524-21.664416 0-41.361013-8.865925-55.642275-23.069415L511.149121 622.838388 199.420377 934.490384c-14.204513 14.20349-33.901111 23.069415-55.642275 23.069415-43.482327 0-78.737272-35.230386-78.737272-78.660524 0-21.792329 8.864902-41.513486 23.094998-55.743582l311.677579-311.703161L88.135828 199.723787c-14.230096-14.255679-23.094998-33.92567-23.094998-55.642275 0-43.430138 35.254945-78.762855 78.737272-78.762855 21.741163 0 41.437761 8.813736 55.642275 23.069415l311.727721 311.727721L822.876842 88.389096c14.281261-14.255679 33.977859-23.069415 55.642275-23.069415 43.557028 0 78.735226 35.332716 78.735226 78.762855C957.254342 165.798117 948.5194 185.468109 934.184927 199.723787" />
-          </svg>
+            aria-label={props.closeLabel ?? 'Close'}
+            onClick={close}>
+            <svg
+              viewBox="0 0 1024 1024"
+              aria-hidden="true">
+              <path
+                d="M934.184927 199.723787 622.457206 511.452531l311.727721 311.703161c14.334473 14.229073 23.069415 33.951253 23.069415 55.743582 0 43.430138-35.178197 78.660524-78.735226 78.660524-21.664416 0-41.361013-8.865925-55.642275-23.069415L511.149121 622.838388 199.420377 934.490384c-14.204513 14.20349-33.901111 23.069415-55.642275 23.069415-43.482327 0-78.737272-35.230386-78.737272-78.660524 0-21.792329 8.864902-41.513486 23.094998-55.743582l311.677579-311.703161L88.135828 199.723787c-14.230096-14.255679-23.094998-33.92567-23.094998-55.642275 0-43.430138 35.254945-78.762855 78.737272-78.762855 21.741163 0 41.437761 8.813736 55.642275 23.069415l311.727721 311.727721L822.876842 88.389096c14.281261-14.255679 33.977859-23.069415 55.642275-23.069415 43.557028 0 78.735226 35.332716 78.735226 78.762855C957.254342 165.798117 948.5194 185.468109 934.184927 199.723787" />
+            </svg>
+          </button>
         </div>
         <div
           class="content-container">

@@ -55,18 +55,23 @@ const SymbolSearchModal: Component<SymbolSearchModalProps> = props => {
         loading={symbolList.loading}
         dataSource={symbolList() ?? []}
         renderItem={(symbol: SymbolInfo) => (
-          <li
-            onClick={() => {
-              props.onSymbolSelected(symbol)
-              props.onClose()
-            }}>
-            <div>
-              <Show when={symbol.logo}>
-                <img alt="symbol" src={symbol.logo}/>
-              </Show>
-              <span title={symbol.name ?? ''}>{symbol.shortName ?? symbol.ticker}{`${symbol.name ? `(${symbol.name})` : ''}`}</span>
-            </div>
-            {symbol.exchange ?? ''}
+          <li>
+            <button
+              type="button"
+              class="symbol-option-button"
+              aria-label={`${symbol.shortName ?? symbol.ticker} ${symbol.exchange ?? ''}`.trim()}
+              onClick={() => {
+                props.onSymbolSelected(symbol)
+                props.onClose()
+              }}>
+              <div>
+                <Show when={symbol.logo}>
+                  <img alt="" src={symbol.logo}/>
+                </Show>
+                <span title={symbol.name ?? ''}>{symbol.shortName ?? symbol.ticker}{`${symbol.name ? `(${symbol.name})` : ''}`}</span>
+              </div>
+              {symbol.exchange ?? ''}
+            </button>
           </li>
         )}>
       </List>

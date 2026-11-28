@@ -8,6 +8,14 @@
   width: 100%;
   box-sizing: border-box;
   border-bottom: solid 1px var(--klinecharts-pro-border-color);
+  button {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    margin: 0;
+  }
   .menu-container {
     display: flex;
     height: 100%;
@@ -17,6 +25,15 @@
     width: @drawing-bar-width;
     box-sizing: border-box;
     border-right: solid 1px var(--klinecharts-pro-border-color);
+    .menu-button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      width: 100%;
+      padding: 0;
+      cursor: pointer;
+    }
     svg {
       fill: var(--klinecharts-pro-text-color);
       width: 28px;

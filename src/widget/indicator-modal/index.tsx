@@ -51,12 +51,12 @@ const IndicatorModal: Component<IndicatorModalProps> = props => {
           ].map(name => {
             const checked = props.mainIndicators.includes(name)
             return (
-              <li
-                class="row"
-                onClick={_ => {
-                  props.onMainIndicatorChange({ name, paneId: 'candle_pane', added: !checked })
-                }}>
-                <Checkbox checked={checked} label={i18n(name.toLowerCase(), props.locale)}/>
+              <li class="row">
+                <Checkbox
+                  checked={checked}
+                  label={i18n(name.toLowerCase(), props.locale)}
+                  ariaLabel={name}
+                  onChange={next => { props.onMainIndicatorChange({ name, paneId: 'candle_pane', added: next }) }}/>
               </li>
             )
           })
@@ -72,13 +72,15 @@ const IndicatorModal: Component<IndicatorModalProps> = props => {
           ].map(name => {
             const checked = name in props.subIndicators
             return (
-              <li
-                class="row"
-                onClick={_ => {
-                  // @ts-expect-error
-                  props.onSubIndicatorChange({ name, paneId: props.subIndicators[name] ?? '', added: !checked });
-                }}>
-                <Checkbox checked={checked} label={i18n(name.toLowerCase(), props.locale)}/>
+              <li class="row">
+                <Checkbox
+                  checked={checked}
+                  label={i18n(name.toLowerCase(), props.locale)}
+                  ariaLabel={name}
+                  onChange={next => {
+                    // @ts-expect-error
+                    props.onSubIndicatorChange({ name, paneId: props.subIndicators[name] ?? '', added: next });
+                  }}/>
               </li>
             )
           })
