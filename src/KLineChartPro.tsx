@@ -181,6 +181,10 @@ export default class KLineChartPro implements ChartPro {
     return this._chartApi!.getDrawingObjects()
   }
 
+  setSeriesStyle (target: { kind: 'indicator' | 'overlay', id?: string, name?: string }, style: unknown): boolean {
+    return this._chartApi!.setSeriesStyle(target, style)
+  }
+
   setDrawingObjectVisible (id: string, visible: boolean): boolean {
     return this._chartApi!.setDrawingObjectVisible(id, visible)
   }

@@ -47,6 +47,7 @@ if (template) {
 首版不会自动创建缺失指标，也不保存模板；应用模板前请先通过 Pro 指标面板创建对应指标。
 
 + `getDrawingObjects()` 获取当前绘图对象的安全展示字段：`id`、`name`、`paneId`、`visible`、`lock`。
++ `setSeriesStyle(target, style)` 为单个线型指标或已完成线型绘图编辑最小样式。`target` 用 `{ kind: 'indicator' | 'overlay', id? }` 定位，指标也可按唯一 `name` 定位；`style` 只接受可 JSON 序列化的 `{ color?, size?, style?, visible? }`：`color` 为 `#rgb`/`#rrggbb` 或具名色，`size` 为 1–20 的有限数值，`style` 为 `solid`/`dashed`，`visible` 为布尔。不支持的图形、未知或非法字段返回 `false` 且不改动图表；编辑只经核心公开 override API 应用，并从真实指标/覆盖物回读。设置面板仅为这些可验证目标提供同一组控件。
 + `setDrawingObjectVisible(id, visible)` 设置单个绘图对象的显示状态。
 + `setDrawingObjectLocked(id, lock)` 设置单个绘图对象的锁定状态。
 + `removeDrawingObject(id)` 删除单个绘图对象。后三个方法均返回操作是否成功。

@@ -231,6 +231,7 @@ export interface ChartPro {
   exportIndicatorTemplates(): IndicatorTemplate[]
   applyIndicatorTemplate(template: IndicatorTemplate): boolean
   getDrawingObjects(): DrawingObject[]
+  setSeriesStyle(target: { kind: 'indicator' | 'overlay', id?: string, name?: string }, style: unknown): boolean
   setDrawingObjectVisible(id: string, visible: boolean): boolean
   setDrawingObjectLocked(id: string, lock: boolean): boolean
   removeDrawingObject(id: string): boolean

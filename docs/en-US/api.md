@@ -47,6 +47,7 @@ if (template) {
 The first version does not create missing indicators or persist templates. Create the target indicator through the Pro indicator panel before applying a template.
 
 + `getDrawingObjects()` gets the safe display fields of the current drawings: `id`, `name`, `paneId`, `visible`, and `lock`.
++ `setSeriesStyle(target, style)` edits the minimal style of one line indicator or finished line drawing. `target` uses `{ kind: 'indicator' | 'overlay', id? }`; an indicator may also be matched by a unique `name`. `style` accepts only the JSON-serializable `{ color?, size?, style?, visible? }`: `color` is `#rgb`/`#rrggbb` or a named color, `size` is a finite number from 1 to 20, `style` is `solid`/`dashed`, and `visible` is a boolean. Unsupported figures, unknown fields, or invalid fields return `false` without changing the chart. Edits are applied only through Core public override APIs and read back from the real indicator/overlay. The Setting panel exposes the same controls only for these verified targets.
 + `setDrawingObjectVisible(id, visible)` changes one drawing's visibility.
 + `setDrawingObjectLocked(id, lock)` changes one drawing's lock state.
 + `removeDrawingObject(id)` removes one drawing. The last three methods return whether the operation succeeded.

@@ -32,7 +32,8 @@ import {
 import { translateTimezone } from './widget/timezone-modal/data'
 
 import { SymbolInfo, Period, ChartProOptions, ChartPro, ProCssVariables, type ChartOption, type SetChartOptionOptions } from './types'
-import { createIndicatorTemplate, isIndicatorTemplate, type IndicatorTemplate } from './indicator-template'
+import { createIndicatorTemplate, downgradeIndicatorStyles, isIndicatorTemplate, type IndicatorTemplate } from './indicator-template'
+import { hasSeriesStyleEdit, normalizeSeriesStyle, pickValidSeriesStyle, readIndicatorStyleEdit, readOverlayStyleEdit, toIndicatorStylePatch, toOverlayStylePatch, type SeriesStyleEdit } from './series-style'
 import { createDrawingObject, isDrawingObjectId, type DrawingObject } from './drawing-object'
 import { mergeProCssVariables, PRO_CSS_VARIABLE_NAMES } from './pro-css-variables'
 import { createWorkspaceOverlay, filterManagedWorkspaceOverlays, getManagedAnnotationGroups, isValidWorkspaceAnnotation, isWorkspace, type Workspace, type WorkspaceOverlay } from './workspace'
@@ -129,6 +130,20 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const [loadingVisible, setLoadingVisible] = createSignal(false)
 
+  // Restricted style edits keyed by runtime id. Only edited items are stored;
+  // Core remains the source of truth and getIndicators()/getOverlays() read back.
+  const indicatorStyleEdits = new Map<string, SeriesStyleEdit>()
+  const overlayStyleEdits = new Map<string, SeriesStyleEdit>()
+
+  // Core's public Overlay style contract is keyed by figure kind. Keep the
+  // v1.4.1 editor to built-in drawings whose visible figure is a line.
+  const lineStyleOverlayNames = new Set([
+    'brush', 'fibonacciLine', 'horizontalRayLine', 'horizontalSegment',
+    'horizontalStraightLine', 'parallelStraightLine', 'priceChannelLine',
+    'priceLine', 'rayLine', 'segment', 'straightLine', 'verticalRayLine',
+    'verticalSegment', 'verticalStraightLine'
+  ])
+
   const comparisons = new Map<string, ComparisonSeries & { indicatorId: string, data: KLineData[], slot: number, name: string }>()
   let pendingComparisons: ComparisonSeries[] | null = null
   const comparisonLegendIds = new Map<string, string>()
@@ -194,6 +209,86 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       x: event.pageX - bounding.left - window.scrollX,
       y: event.pageY - bounding.top - window.scrollY
     })
+  }
+
+  /**
+   * Apply a restricted style edit through Core public override APIs, then read
+   * the real indicator/overlay back. Unknown or invalid edits are rejected
+   * before any override call. Only edited items are cached for Workspace save.
+   */
+  const setSeriesStyle = (target: { kind: 'indicator' | 'overlay', id?: string, name?: string }, value: unknown): boolean => {
+    if (target === null || typeof target !== 'object' || (target.kind !== 'indicator' && target.kind !== 'overlay')) {
+      return false
+    }
+    const hasId = typeof target.id === 'string' && isDrawingObjectId(target.id)
+    const hasName = typeof target.name === 'string' && target.name.length > 0
+    if ((!hasId && !hasName) || widget === null) {
+      return false
+    }
+    const edit = normalizeSeriesStyle(value)
+    if (edit === null) {
+      return false
+    }
+    if (target.kind === 'indicator') {
+      const matched = widget.getIndicators()
+        .filter(indicator => !isComparisonIndicator(indicator))
+        .filter(indicator => (hasId && indicator.id === target.id) || (hasName && (indicator.name === target.name || indicator.shortName === target.name)))
+      if (matched.length !== 1 || matched[0].figures[0]?.type !== 'line') {
+        return false
+      }
+      const indicator = matched[0]
+      widget.overrideIndicator({ id: indicator.id, name: indicator.name, styles: toIndicatorStylePatch(edit, 'line'), ...(edit.visible === undefined ? {} : { visible: edit.visible }) })
+      const current = widget.getIndicators({ id: indicator.id })[0]
+      if (current === undefined || !hasSeriesStyleEdit(readIndicatorStyleEdit(current.styles, current.visible), edit)) {
+        return false
+      }
+      indicatorStyleEdits.set(indicator.id, { ...edit, visible: current.visible })
+      return true
+    }
+    const matched = widget.getOverlays().filter(overlay => (hasId && overlay.id === target.id) || (hasName && overlay.name === target.name))
+    if (matched.length !== 1 || matched[0].currentStep !== -1 || !lineStyleOverlayNames.has(matched[0].name)) {
+      return false
+    }
+    const overlay = matched[0]
+    widget.overrideOverlay({ id: overlay.id, styles: toOverlayStylePatch(edit), ...(edit.visible === undefined ? {} : { visible: edit.visible }) })
+    const current = widget.getOverlays({ id: overlay.id })[0]
+    if (current === undefined || !hasSeriesStyleEdit(readOverlayStyleEdit(current.styles, current.visible), edit)) {
+      return false
+    }
+    overlayStyleEdits.set(overlay.id, { ...edit, visible: current.visible })
+    emitDrawingObjectsChange()
+    return true
+  }
+
+  const seriesStyleTargets = (): Array<{ key: string, text: string, kind: 'indicator' | 'overlay', id: string }> => {
+    const indicators = (widget?.getIndicators() ?? []).filter(indicator => !isComparisonIndicator(indicator) && indicator.figures[0]?.type === 'line').map(indicator => ({
+      key: `indicator:${indicator.id}`, text: indicator.shortName || indicator.name, kind: 'indicator' as const, id: indicator.id
+    }))
+    const overlays = (widget?.getOverlays() ?? []).filter(overlay => overlay.currentStep === -1 && lineStyleOverlayNames.has(overlay.name)).map(overlay => ({
+      key: `overlay:${overlay.id}`, text: overlay.name, kind: 'overlay' as const, id: overlay.id
+    }))
+    return [...indicators, ...overlays]
+  }
+
+  const getSeriesStyleFor = (key: string): SeriesStyleEdit => {
+    const separator = key.indexOf(':')
+    const kind = key.slice(0, separator) as 'indicator' | 'overlay'
+    const id = key.slice(separator + 1)
+    const cached = kind === 'indicator' ? indicatorStyleEdits.get(id) : overlayStyleEdits.get(id)
+    if (cached !== undefined) return cached
+    if (kind === 'indicator') {
+      const indicator = widget?.getIndicators({ id })[0]
+      return indicator === undefined ? {} : readIndicatorStyleEdit(indicator.styles, indicator.visible)
+    }
+    const overlay = widget?.getOverlays({ id })[0]
+    return overlay === undefined ? {} : readOverlayStyleEdit(overlay.styles, overlay.visible)
+  }
+
+  const changeSeriesStyle = (key: string, edit: SeriesStyleEdit): boolean => {
+    const separator = key.indexOf(':')
+    const kind = key.slice(0, separator) as 'indicator' | 'overlay'
+    const id = key.slice(separator + 1)
+    return setSeriesStyle({ kind, id }, edit)
   }
 
   const createDrawingOverlay = (overlay: OverlayCreate): void => {
@@ -577,8 +672,17 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       }
     }
     const managedGroups = getManagedAnnotationGroups(option)
-    const overlays = filterManagedWorkspaceOverlays(getDrawingOverlays(), managedGroups)
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators: widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [], overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
+    const managed = new Set(managedGroups)
+    const overlays = (widget?.getOverlays() ?? [])
+      .filter(overlay => overlay.groupId !== chartEventGroupId && !managed.has(overlay.groupId))
+      .map(overlay => {
+        const serialized = createWorkspaceOverlay(overlay)
+        if (serialized === null) return null
+        return serialized
+      })
+      .filter((overlay): overlay is WorkspaceOverlay => overlay !== null)
+    const indicators = widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? []
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators, overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
@@ -597,11 +701,23 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     const managedGroups = getManagedAnnotationGroups(rawOption)
     if (!optionApi.setOption(workspaceOption, { notMerge: true })) optionApi.setOption({}, { notMerge: true })
     widget.removeIndicator(); widget.removeOverlay()
+    indicatorStyleEdits.clear()
+    overlayStyleEdits.clear()
     workspace.indicators.forEach(template => {
       if (!isIndicatorTemplate(template)) return
       const indicatorId = createIndicator(template.name, true, template.paneId ?? (template.isMain ? 'candle_pane' : undefined), template.yAxisId)
       const indicator = indicatorId ? widget?.getIndicators({ id: indicatorId })[0] : undefined
-      if (indicator) widget?.overrideIndicator({ id: indicator.id, name: indicator.name, calcParams: template.calcParams, visible: template.visible })
+      if (!indicator) return
+      const edit = downgradeIndicatorStyles(template) ?? {}
+      const supportsLineStyle = indicator.figures[0]?.type === 'line'
+      widget?.overrideIndicator({
+        id: indicator.id,
+        name: indicator.name,
+        calcParams: template.calcParams,
+        visible: template.visible,
+        ...(Object.keys(edit).length === 0 || !supportsLineStyle ? {} : { styles: toIndicatorStylePatch(edit, 'line') })
+      })
+      if (Object.keys(edit).length > 0 && supportsLineStyle) indicatorStyleEdits.set(indicator.id, edit)
     })
     const indicators = widget.getIndicators()
     setMainIndicators(indicators.filter(indicator => indicator.paneId === 'candle_pane').map(indicator => indicator.name))
@@ -617,6 +733,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       let id = `__klinecharts_workspace_overlay_${index}`
       while (reservedAnnotationIds.has(id)) id += '_'
       createDrawingOverlay({ ...overlay, id })
+      const restored = widget?.getOverlays({ id })[0]
+      const edit = restored === undefined ? {} : pickValidSeriesStyle(readOverlayStyleEdit(restored.styles, restored.visible))
+      if (Object.keys(edit).length > 0) overlayStyleEdits.set(id, edit)
     })
     if (annotationOption !== undefined) {
       if (!optionApi.setOption({ annotation: annotationOption })) return false
@@ -648,20 +767,28 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getSymbol: () => symbol(),
     setPeriod: updatePeriod,
     getPeriod: () => period(),
-    exportIndicatorTemplates: (): IndicatorTemplate[] => widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(createIndicatorTemplate) ?? [],
+    exportIndicatorTemplates: (): IndicatorTemplate[] => widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? [],
     applyIndicatorTemplate: (template: IndicatorTemplate): boolean => {
       if (!isIndicatorTemplate(template)) {
         return false
       }
       const indicator = widget?.getIndicators().find(item => item.name === template.name && (item.paneId === 'candle_pane') === template.isMain)
-      return indicator !== undefined && widget?.overrideIndicator({
+      if (indicator === undefined || indicator.figures[0]?.type !== 'line') return false
+      const edit = downgradeIndicatorStyles(template)
+      const applied = widget?.overrideIndicator({
         id: indicator.id,
         name: indicator.name,
         calcParams: template.calcParams,
-        visible: template.visible
+        visible: template.visible,
+        ...(edit === undefined ? {} : { styles: toIndicatorStylePatch(edit, 'line') })
       }) === true
+      const current = widget?.getIndicators({ id: indicator.id })[0]
+      if (!applied || current === undefined || (edit !== undefined && !hasSeriesStyleEdit(readIndicatorStyleEdit(current.styles, current.visible), edit))) return false
+      if (edit !== undefined) indicatorStyleEdits.set(indicator.id, { ...edit, visible: current.visible })
+      return true
     },
     getDrawingObjects: (): DrawingObject[] => refreshDrawingObjects(),
+    setSeriesStyle,
     setDrawingObjectVisible: (id: string, visible: boolean): boolean => updateDrawingObject(id, { visible }),
     setDrawingObjectLocked: (id: string, lock: boolean): boolean => updateDrawingObject(id, { lock }),
     removeDrawingObject,
@@ -1108,6 +1235,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
             widget?.setStyles(style)
           }}
           onPriceScaleChange={updateAxisPriceScale}
+          seriesTargets={seriesStyleTargets()}
+          getSeriesStyle={getSeriesStyleFor}
+          onSeriesStyleChange={changeSeriesStyle}
           onRestoreDefault={(options: SelectDataSourceItem[]) => {
             const style = {}
             options.forEach(option => {
