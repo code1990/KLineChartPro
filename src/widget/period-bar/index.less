@@ -109,4 +109,28 @@
     border-left: solid 1px var(--klinecharts-pro-border-color);
     margin-left: 8px;
   }
+  // Single narrow-viewport breakpoint: keep the bar on one row and reachable by
+  // horizontal scrolling instead of shrinking targets below the 32px icon floor.
+  @media (max-width: 640px) {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    &::-webkit-scrollbar {
+      display: none;
+    }
+    > * {
+      flex-shrink: 0;
+    }
+    .menu-container {
+      flex: 0 0 @drawing-bar-width;
+    }
+    .period {
+      min-width: 32px;
+      min-height: 32px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+  }
 }
