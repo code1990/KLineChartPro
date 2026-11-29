@@ -59,7 +59,8 @@ export function getOptions (locale: string) {
       dataSource: [
         { key: 'normal', text: i18n('normal', locale) },
         { key: 'percentage', text: i18n('percentage', locale) },
-        { key: 'logarithm', text: i18n('log', locale) }
+        { key: 'logarithm', text: i18n('log', locale) },
+        { key: 'indexed', text: i18n('indexed', locale) }
       ],
     },
     {

@@ -146,7 +146,7 @@ if (drawing) {
 () => PriceScaleOptions
 ```
 
-设置或读取主图价格轴。`mode` 支持 `normal`、`percentage`、`logarithm`；`inverted` 反转价格轴；`locked` 仅禁止价格轴缩放/拖动，不会暂停数据、指标或时间轴。Workspace 导出会保存此状态；旧 Workspace 缺失该字段时安全回退到 normal、未反转、未锁定。
+设置或读取主图价格轴。`mode` 支持 `normal`、`percentage`、`logarithm`、`indexed`；`indexed` 以当前可见范围第一根主图 K 线 close 为基准显示 `100 * price / base`（基准根显示 `100.00`，价格翻倍显示 `200.00`，不带 `%`），可见起点或实时 close 变化后随之重算；无有效基准时核心原子拒绝该次切换，Pro 状态保持不变。`inverted` 反转价格轴；`locked` 仅禁止价格轴缩放/拖动，不会暂停数据、指标或时间轴。Workspace 导出会保存此状态；旧 Workspace 或不支持 `indexed` 的旧 Core 缺失该模式时安全回退到 normal、未反转、未锁定。
 
 ### getPriceScales() / setAxisPriceScale(target, options)
 ```typescript

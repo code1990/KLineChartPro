@@ -146,7 +146,7 @@ Sets or reads the main chart type: `candlestick`, `bar`, `area`, `line`, `baseli
 () => PriceScaleOptions
 ```
 
-Sets or reads the main price scale. `mode` supports `normal`, `percentage`, and `logarithm`; `inverted` reverses the price axis; `locked` only disables price-axis scaling and dragging—it does not pause data, indicators, or the time axis. Workspace export persists this state; older workspaces without it safely fall back to normal, non-inverted, unlocked.
+Sets or reads the main price scale. `mode` supports `normal`, `percentage`, `logarithm`, and `indexed`. `indexed` uses the close of the first visible main-series bar as its base and displays `100 * price / base` (the base bar shows `100.00`, a doubled price shows `200.00`, with no `%` suffix); it recomputes when the visible start or that close changes. With no finite non-zero base, core rejects the switch atomically and the Pro state is unchanged. `inverted` reverses the price axis; `locked` only disables price-axis scaling and dragging—it does not pause data, indicators, or the time axis. Workspace export persists this state; older workspaces or older cores without `indexed` safely fall back to normal, non-inverted, unlocked.
 
 ### getPriceScales() / setAxisPriceScale(target, options)
 ```typescript

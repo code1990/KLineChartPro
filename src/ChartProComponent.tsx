@@ -50,8 +50,8 @@ export interface ChartProComponentProps extends Required<Omit<ChartProOptions, '
 }
 
 type CoreOptionApi = Pick<ChartPro, 'setOption' | 'getOption'> & {
-  subscribeAction: (type: 'onLegendToggle', callback: (data?: unknown) => void) => void
-  unsubscribeAction: (type: 'onLegendToggle', callback?: (data?: unknown) => void) => void
+  subscribeAction: (type: 'onLegendToggle' | 'onVisibleRangeChange', callback: (data?: unknown) => void) => void
+  unsubscribeAction: (type: 'onLegendToggle' | 'onVisibleRangeChange', callback?: (data?: unknown) => void) => void
 }
 
 function createTooltipFeature (id: string, code: string, marginLeft: number, color: string) {
@@ -96,6 +96,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const [styles, setStyles] = createSignal(props.styles)
   const [chartType, setChartType] = createSignal<ChartType>(props.chartType)
   const [priceScale, setPriceScale] = createSignal<PriceScaleOptions>(createPriceScale(props.priceScale))
+  // A workspace can request indexed before the async datafeed has loaded a
+  // valid base bar. Keep those requests and retry once data arrives.
+  const pendingIndexedScales = new Map<string, { target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions> }>()
   const [chartEvents, setChartEvents] = createSignal<ChartEvent[]>(createChartEvents(props.chartEvents))
   const [cssVariables, setCssVariables] = createSignal<ProCssVariables>(mergeProCssVariables({}, props.cssVariables))
   const [locale, setLocale] = createSignal(props.locale)
@@ -627,10 +630,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const updatePriceScale = (options: Partial<PriceScaleOptions>): void => {
     const next = createPriceScale({ ...priceScale(), ...options })
-    setPriceScale(next)
     const axis = widget?.getYAxes({ paneId: 'candle_pane' }).find(item => item.id === 'candle_pane_y_axis')
-    if (axis) updateAxisPriceScale({ paneId: axis.paneId, axisId: axis.id }, next)
-    else widget?.overrideYAxis({ paneId: 'candle_pane', name: next.mode, reverse: next.inverted, scrollZoomEnabled: !next.locked })
+    const applied = axis
+      ? updateAxisPriceScale({ paneId: axis.paneId, axisId: axis.id }, next)
+      : widget?.overrideYAxis({ paneId: 'candle_pane', name: next.mode, reverse: next.inverted, scrollZoomEnabled: !next.locked }) === true
+    // Keep the Pro state aligned with the axis core actually accepted. An
+    // indexed mode without a valid visible base is rejected atomically.
+    if (applied) setPriceScale(next)
   }
 
   const getPriceScales = (): AxisPriceScale[] => widget?.getYAxes({}).map(axis => ({
@@ -639,14 +645,36 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     ...createPriceScale({ mode: axis.name as PriceScaleOptions['mode'], inverted: axis.reverse, locked: !axis.scrollZoomEnabled })
   })) ?? []
 
+  const axisScaleKey = (target: Pick<AxisPriceScale, 'paneId' | 'axisId'>): string => `${target.paneId}:${target.axisId}`
+
   const updateAxisPriceScale = (target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>): boolean => {
     const axis = widget?.getYAxes(target)[0]
     if (!axis) return false
+    pendingIndexedScales.delete(axisScaleKey(target))
     const next = createPriceScale({ mode: axis.name as PriceScaleOptions['mode'], inverted: axis.reverse, locked: !axis.scrollZoomEnabled, ...options })
-    widget?.overrideYAxis({ paneId: target.paneId, id: target.axisId, name: next.mode, reverse: next.inverted, scrollZoomEnabled: !next.locked })
+    const applied = widget?.overrideYAxis({ paneId: target.paneId, id: target.axisId, name: next.mode, reverse: next.inverted, scrollZoomEnabled: !next.locked }) === true
     const updated = widget?.getYAxes(target)[0]
-    if (target.paneId === 'candle_pane' && target.axisId === 'candle_pane_y_axis') setPriceScale(next)
-    return updated?.name === next.mode && updated.reverse === next.inverted && updated.scrollZoomEnabled === !next.locked
+    const accepted = applied && updated?.name === next.mode && updated.reverse === next.inverted && updated.scrollZoomEnabled === !next.locked
+    if (accepted && target.paneId === 'candle_pane' && target.axisId === 'candle_pane_y_axis') setPriceScale(next)
+    return accepted === true
+  }
+
+  const applyPendingIndexedScales = (): void => {
+    for (const [key, pending] of pendingIndexedScales) {
+      if (updateAxisPriceScale(pending.target, pending.options)) {
+        pendingIndexedScales.delete(key)
+      }
+    }
+  }
+
+  let pendingRetryScheduled = false
+  const handleVisibleRangeChange = () => {
+    if (pendingRetryScheduled || pendingIndexedScales.size === 0) return
+    pendingRetryScheduled = true
+    setTimeout(() => {
+      pendingRetryScheduled = false
+      applyPendingIndexedScales()
+    }, 0)
   }
 
   const updateChartEvents = (events: unknown): void => {
@@ -723,9 +751,16 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     setMainIndicators(indicators.filter(indicator => indicator.paneId === 'candle_pane').map(indicator => indicator.name))
     setSubIndicators(Object.fromEntries(indicators.filter(indicator => indicator.paneId !== 'candle_pane').map(indicator => [indicator.name, indicator.paneId])))
     updatePriceScale(workspace.priceScale ?? {})
+    const mainScaleTarget = { paneId: 'candle_pane', axisId: 'candle_pane_y_axis' }
+    if (workspace.priceScale?.mode === 'indexed' && getPriceScales().find(scale => scale.paneId === mainScaleTarget.paneId && scale.axisId === mainScaleTarget.axisId)?.mode !== 'indexed') {
+      pendingIndexedScales.set(axisScaleKey(mainScaleTarget), { target: mainScaleTarget, options: workspace.priceScale })
+    }
     workspace.priceScales?.forEach(scale => {
       const target = createAxisPriceScale(scale)
-      if (target) updateAxisPriceScale(target, target)
+      if (!target) return
+      if (!updateAxisPriceScale(target, target) && target.mode === 'indexed') {
+        pendingIndexedScales.set(axisScaleKey(target), { target, options: target })
+      }
     })
     const reservedAnnotationIds = new Set(annotationOption?.data?.flatMap(item => item.id === undefined ? [] : [item.id]) ?? [])
     filterManagedWorkspaceOverlays(workspace.overlays, managedGroups).forEach((overlay, index) => {
@@ -957,6 +992,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       }
     })
     ;(widget as unknown as CoreOptionApi).subscribeAction('onLegendToggle', handleLegendToggle)
+    ;(widget as unknown as CoreOptionApi).subscribeAction('onVisibleRangeChange', handleVisibleRangeChange)
 
     if (widget) {
       ;(widget as unknown as CoreOptionApi).setOption(props.option, { notMerge: true })
@@ -1122,6 +1158,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   onCleanup(() => {
     clearReplayTimer()
     ;(widget as unknown as CoreOptionApi | null)?.unsubscribeAction('onLegendToggle', handleLegendToggle)
+    ;(widget as unknown as CoreOptionApi | null)?.unsubscribeAction('onVisibleRangeChange', handleVisibleRangeChange)
     clearComparisons()
     window.removeEventListener('resize', documentResize)
     dispose(widgetRef!)

@@ -38,7 +38,7 @@ export interface SettingModalProps {
   priceScales: AxisPriceScale[]
   onClose: () => void
   onChange: (style: DeepPartial<Styles>) => void
-  onPriceScaleChange: (target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>) => void
+  onPriceScaleChange: (target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>) => boolean
   onRestoreDefault: (options: SelectDataSourceItem[]) => void
   seriesTargets?: SeriesStyleTarget[]
   getSeriesStyle?: (key: string) => SeriesStyleEdit
@@ -72,9 +72,12 @@ const SettingModal: Component<SettingModalProps> = props => {
   const update = (option: SelectDataSourceItem, newValue: any) => {
     if (option.key === 'yAxis.type' || option.key === 'yAxis.reverse' || option.key === 'yAxis.locked') {
       const patch = option.key === 'yAxis.type' ? { mode: newValue } : option.key === 'yAxis.reverse' ? { inverted: newValue } : { locked: newValue }
-      setPriceScale(current => ({ ...current, ...patch }))
       const axis = currentAxis()
-      if (axis) props.onPriceScaleChange(axis, patch)
+      // A mode rejected by core (for example indexed with no valid base) must
+      // not leave the Select showing a state the axis never accepted.
+      if (!axis || props.onPriceScaleChange(axis, patch)) {
+        setPriceScale(current => ({ ...current, ...patch }))
+      }
       return
     }
     const style = {}

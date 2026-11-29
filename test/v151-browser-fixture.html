@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; }
+    #chart { width: 100%; height: 520px; }
+    #core-chart { width: 600px; height: 300px; }
+  </style>
+</head>
+<body>
+  <div id="chart"></div>
+  <div id="core-chart"></div>
+  <script type="module">
+    import { KLineChartPro } from '/KLineChartPro/dist/klinecharts-pro.js'
+    import { init } from 'klinecharts'
+
+    const period = { multiplier: 1, timespan: 'minute', text: '1m' }
+    const makeData = (firstClose = 50) => Array.from({ length: 60 }, (_, index) => {
+      const close = index === 0 ? firstClose : index === 1 ? 100 : 50 + index
+      return { timestamp: 1700000000000 + index * 60000, open: close - 1, high: close + 2, low: close - 3, close, volume: 100 + index }
+    })
+    let data = makeData()
+    const datafeed = {
+      searchSymbols: async () => [],
+      getHistoryKLineData: async () => data,
+      subscribe: () => {},
+      unsubscribe: () => {}
+    }
+    const create = () => new KLineChartPro({
+      container: document.querySelector('#chart'),
+      symbol: { ticker: 'IDX', name: 'Indexed fixture', pricePrecision: 2, volumePrecision: 0 },
+      period,
+      datafeed,
+      mainIndicators: ['MA'],
+      subIndicators: ['VOL']
+    })
+    let pro = create()
+    const drawing = () => ({ name: 'segment', groupId: 'drawing_tools', paneId: 'candle_pane', points: [{ timestamp: data[20].timestamp, value: 70 }, { timestamp: data[40].timestamp, value: 90 }], visible: true, lock: false, mode: 'normal' })
+    pro.replaceDrawingObjects([drawing()])
+
+    // A second, independent core chart is used to read the real axis range
+    // through public APIs only. Pro intentionally exposes mode but not range.
+    const core = init('core-chart')
+    core.setSymbol({ ticker: 'IDX', name: 'Indexed fixture', pricePrecision: 2, volumePrecision: 0 })
+    core.setPeriod(period)
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0)).then(() => new Promise(resolve => setTimeout(resolve, 0)))
+    const loadCore = async (bars = data) => {
+      core.setDataLoader({ getBars: ({ callback }) => callback(bars) })
+      await settle()
+      core.setVisibleRange({ from: 0, to: 59 })
+      await settle()
+    }
+    await loadCore()
+    const mainAxis = () => ({ paneId: 'candle_pane', axisId: 'candle_pane_y_axis' })
+    const coreAxisRange = () => {
+      const axis = core.getYAxes({})[0]
+      const range = axis.getRange()
+      return { name: axis.name, displayFrom: range.displayFrom, displayTo: range.displayTo, text100: axis.displayValueToText(range.displayTo, 2) }
+    }
+    const setCoreMode = async (name) => {
+      const accepted = core.overrideYAxis({ paneId: 'candle_pane', name })
+      await settle()
+      return { accepted, ...coreAxisRange() }
+    }
+    const setBaseClose = async (close) => {
+      data = makeData(close)
+      await loadCore()
+      return coreAxisRange()
+    }
+    const rebuild = async () => {
+      const workspace = pro.exportWorkspace()
+      pro.destroy()
+      pro = create()
+      pro.importWorkspace(workspace)
+      await settle()
+      return { scales: pro.getPriceScales(), overlays: pro.getDrawingObjects().length, indicators: pro.exportIndicatorTemplates().map(item => item.name) }
+    }
+    window.v151 = {
+      pro: () => pro,
+      core,
+      data: () => data,
+      settle,
+      mainAxis,
+      getProScale: () => pro.getPriceScales().find(scale => scale.paneId === 'candle_pane' && scale.axisId === 'candle_pane_y_axis'),
+      setProMode: (mode) => pro.setAxisPriceScale(mainAxis(), { mode }),
+      getProMode: () => pro.getPriceScale().mode,
+      coreAxisRange,
+      setCoreMode,
+      setBaseClose,
+      setVisibleFrom: async (from) => { core.setVisibleRange({ from, to: 59 }); await settle(); return coreAxisRange() },
+      rebuild,
+      workspace: () => pro.exportWorkspace()
+    }
+    performance.mark('v151-ready')
+    document.body.dataset.ready = 'true'
+  </script>
+</body>
+</html>

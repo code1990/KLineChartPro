@@ -1,4 +1,4 @@
-export type PriceScaleMode = 'normal' | 'percentage' | 'logarithm'
+export type PriceScaleMode = 'normal' | 'percentage' | 'logarithm' | 'indexed'
 
 export interface PriceScaleOptions {
   mode: PriceScaleMode
@@ -11,7 +11,7 @@ export interface AxisPriceScale extends PriceScaleOptions {
   axisId: string
 }
 
-const PRICE_SCALE_MODES: PriceScaleMode[] = ['normal', 'percentage', 'logarithm']
+const PRICE_SCALE_MODES: PriceScaleMode[] = ['normal', 'percentage', 'logarithm', 'indexed']
 
 export function createPriceScale (options: Partial<PriceScaleOptions> = {}): PriceScaleOptions {
   return {

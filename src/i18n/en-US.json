@@ -121,6 +121,7 @@
   "normal": "Normal",
   "percentage": "Percentage",
   "log": "Log",
+  "indexed": "Indexed to 100",
   "reverse_coordinate": "Reverse Coordinate",
   "grid_show": "Show Grids",
   "restore_default": "Restore Defaults",
