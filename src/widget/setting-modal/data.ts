@@ -28,6 +28,7 @@ export function getOptions (locale: string) {
         { key: 'ohlc', text: i18n('ohlc', locale) },
         { key: 'area', text: i18n('area', locale) },
         { key: 'line', text: i18n('line', locale) },
+        { key: 'line_with_markers', text: i18n('line_with_markers', locale) },
         { key: 'baseline', text: i18n('baseline', locale) },
         { key: 'column', text: i18n('column', locale) }
       ]

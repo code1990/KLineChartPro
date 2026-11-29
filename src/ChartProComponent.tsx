@@ -650,12 +650,21 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const updateAxisPriceScale = (target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>): boolean => {
     const axis = widget?.getYAxes(target)[0]
     if (!axis) return false
-    pendingIndexedScales.delete(axisScaleKey(target))
+    const key = axisScaleKey(target)
     const next = createPriceScale({ mode: axis.name as PriceScaleOptions['mode'], inverted: axis.reverse, locked: !axis.scrollZoomEnabled, ...options })
     const applied = widget?.overrideYAxis({ paneId: target.paneId, id: target.axisId, name: next.mode, reverse: next.inverted, scrollZoomEnabled: !next.locked }) === true
     const updated = widget?.getYAxes(target)[0]
     const accepted = applied && updated?.name === next.mode && updated.reverse === next.inverted && updated.scrollZoomEnabled === !next.locked
-    if (accepted && target.paneId === 'candle_pane' && target.axisId === 'candle_pane_y_axis') setPriceScale(next)
+    if (accepted) {
+      pendingIndexedScales.delete(key)
+      if (target.paneId === 'candle_pane' && target.axisId === 'candle_pane_y_axis') setPriceScale(next)
+    } else if (next.mode === 'indexed') {
+      // Keep the request alive until a valid visible base exists.
+      pendingIndexedScales.set(key, { target, options: { ...options, mode: next.mode } })
+    } else if (options.mode !== undefined) {
+      // An explicit non-indexed change cancels any pending indexed retry.
+      pendingIndexedScales.delete(key)
+    }
     return accepted === true
   }
 
@@ -1067,8 +1076,11 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
               }
             }
           } finally {
-            if (requestId === dataRequestId && type === 'init') {
-              setLoadingVisible(false)
+            if (requestId === dataRequestId) {
+              if (type === 'init') setLoadingVisible(false)
+              // A narrow viewport may already cover the whole loaded range, so
+              // onVisibleRangeChange never fires after the base bar arrives.
+              applyPendingIndexedScales()
             }
           }
         },
@@ -1270,6 +1282,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           onClose={() => { setSettingModalVisible(false) }}
           onChange={style => {
             widget?.setStyles(style)
+            const coreType = style.candle?.type
+            if (typeof coreType === 'string') setChartType(fromCoreChartType(coreType))
           }}
           onPriceScaleChange={updateAxisPriceScale}
           seriesTargets={seriesStyleTargets()}

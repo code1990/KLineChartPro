@@ -138,7 +138,7 @@ Returns milliseconds until the current bar close supplied explicitly by `Datafee
 () => ChartType
 ```
 
-Sets or reads the main chart type: `candlestick`, `bar`, `area`, `line`, `baseline`, or `column`. It changes only the core rendering style and never transforms OHLC data. Workspace restores it through core `styles.candle.type`.
+Sets or reads the main chart type: `candlestick`, `bar`, `area`, `line`, `line_with_markers`, `baseline`, or `column`. `line_with_markers` draws a filled circle at every visible valid point of the line, reusing `candle.area.point.color` and a `candle.area.point.radius` clipped by the current bar spacing; the last-price ripple is disabled. It changes only the core rendering style and never transforms OHLC data. Workspace restores it through core `styles.candle.type`.
 
 ### setPriceScale(options) / getPriceScale()
 ```typescript
