@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v1.7.1 HLC Area prototype</title>
+  <style>
+    html, body { margin: 0; background: #f7f8fa; font: 13px/1.5 -apple-system, "Segoe UI", sans-serif; color: #1f2329; }
+    .page { padding: 16px 20px; }
+    h1 { margin: 0 0 4px; font-size: 15px; }
+    p { margin: 0 0 12px; color: #646a73; max-width: 900px; }
+    code { font: 12px/1.4 ui-monospace, monospace; background: #eceef2; padding: 1px 4px; border-radius: 3px; }
+    #wrap { background: #fff; border: 1px solid #e5e6eb; border-radius: 6px; overflow: hidden; }
+    #canvas { display: block; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>HLC Area — 几何效果原型（v1.7.1，非产品 API）</h1>
+    <p>
+      只有 high-low 区间带（上边界 high 折线、下边界 low 折线、两者之间半透明填充）和同时间点的 close 折线；
+      不填充到价格轴基线。<code>high / low / close</code> 必须有限且 <code>low ≤ close ≤ high</code>，否则该 bar 是断点，不跨缺口连接。
+      数据为固定 mock OHLC，本页仅供视觉效果确认，不读取 Datafeed、不导出 Workspace、不注册任何 Pro 类型。
+    </p>
+    <div id="wrap"><canvas id="canvas"></canvas></div>
+  </div>
+  <script>
+    // --- fixed mock data (not a Datafeed) -----------------------------------
+    // Rising, falling, narrow range, wide range, an adjacent pair with equal
+    // high/low, and exactly one invalid bar that must break the drawing.
+    const DATA = [
+      { open: 100, close: 104, high: 108, low: 98 },
+      { open: 104, close: 112, high: 116, low: 102 },
+      { open: 112, close: 124, high: 128, low: 110 },
+      { open: 124, close: 120, high: 132, low: 118 },
+      { open: 120, close: 134, high: 138, low: 116 },
+      { open: 134, close: 146, high: 150, low: 130 },
+      { open: 146, close: 148, high: 149, low: 145 },
+      { open: 148, close: 147, high: 149, low: 146 },
+      { open: 147, close: 150, high: 151, low: 146 },
+      { open: 150, close: 150, high: 152, low: 148 },
+      { open: 150, close: 151, high: 152, low: 148 },
+      { open: 155, close: 155, high: 152, low: 160 },
+      { open: 150, close: 142, high: 154, low: 138 },
+      { open: 142, close: 130, high: 146, low: 126 },
+      { open: 130, close: 118, high: 134, low: 114 },
+      { open: 118, close: 106, high: 122, low: 102 },
+      { open: 106, close: 100, high: 170, low: 60 },
+      { open: 100, close: 96, high: 104, low: 92 }
+    ]
+
+    const COLORS = {
+      background: '#ffffff',
+      band: 'rgba(41, 98, 255, 0.25)',
+      edge: 'rgba(41, 98, 255, 0.85)',
+      close: '#e53935'
+    }
+    const PADDING = { left: 28, right: 28, top: 24, bottom: 24 }
+    const CLOSE_WIDTH = 2
+    const EDGE_WIDTH = 1.5
+
+    let canvas = document.querySelector('#canvas')
+    let ctx = null
+    let destroyed = false
+    let current = null
+
+    const isValid = bar => bar !== undefined && bar !== null &&
+      Number.isFinite(bar.high) && Number.isFinite(bar.low) && Number.isFinite(bar.close) &&
+      bar.low <= bar.close && bar.close <= bar.high
+
+    /** Contiguous runs of valid bars: a break never connects across itself. */
+    const runsOf = data => {
+      const runs = []
+      let open = -1
+      data.forEach((bar, index) => {
+        if (isValid(bar)) {
+          if (open === -1) open = index
+        } else if (open !== -1) {
+          runs.push([open, index - 1])
+          open = -1
+        }
+      })
+      if (open !== -1) runs.push([open, data.length - 1])
+      return runs
+    }
+
+    const geometry = (data, width, height) => {
+      const valid = data.filter(isValid)
+      const yMax = Math.max(...valid.map(bar => bar.high))
+      const yMin = Math.min(...valid.map(bar => bar.low))
+      const left = PADDING.left
+      const top = PADDING.top
+      const plotWidth = Math.max(1, width - PADDING.left - PADDING.right)
+      const plotHeight = Math.max(1, height - PADDING.top - PADDING.bottom)
+      const step = plotWidth / data.length
+      // Integer columns keep every vertex on a real pixel column, so a vertex is
+      // never left half-covered by the stroke's butt cap.
+      const x = index => Math.round(left + (index + 0.5) * step)
+      const y = value => top + (yMax - value) / (yMax - yMin) * plotHeight
+      return { width, height, left, top, right: left + plotWidth, bottom: top + plotHeight, yMin, yMax, step, x, y }
+    }
+
+    const render = (width, height) => {
+      canvas.width = width
+      canvas.height = height
+      canvas.style.width = width + 'px'
+      canvas.style.height = height + 'px'
+      ctx = canvas.getContext('2d', { willReadFrequently: true })
+
+      const g = geometry(DATA, width, height)
+      const runs = runsOf(DATA)
+
+      ctx.fillStyle = COLORS.background
+      ctx.fillRect(0, 0, width, height)
+
+      // 1. Band: highs forward, lows backward, closed, then filled.
+      ctx.fillStyle = COLORS.band
+      runs.forEach(([from, to]) => {
+        ctx.beginPath()
+        for (let i = from; i <= to; i++) {
+          const px = g.x(i)
+          const py = g.y(DATA[i].high)
+          if (i === from) ctx.moveTo(px, py)
+          else ctx.lineTo(px, py)
+        }
+        for (let i = to; i >= from; i--) ctx.lineTo(g.x(i), g.y(DATA[i].low))
+        ctx.closePath()
+        ctx.fill()
+      })
+
+      // 2. Band boundaries, so high / low stay readable as polylines.
+      ctx.strokeStyle = COLORS.edge
+      ctx.lineWidth = EDGE_WIDTH
+      ctx.lineJoin = 'round'
+      ctx.lineCap = 'round'
+      runs.forEach(([from, to]) => {
+        ;[['high'], ['low']].forEach(([key]) => {
+          ctx.beginPath()
+          for (let i = from; i <= to; i++) {
+            const px = g.x(i)
+            const py = g.y(DATA[i][key])
+            if (i === from) ctx.moveTo(px, py)
+            else ctx.lineTo(px, py)
+          }
+          ctx.stroke()
+        })
+      })
+
+      // 3. Close line last: it must sit on top of the band.
+      ctx.strokeStyle = COLORS.close
+      ctx.lineWidth = CLOSE_WIDTH
+      ctx.lineJoin = 'round'
+      ctx.lineCap = 'round'
+      runs.forEach(([from, to]) => {
+        ctx.beginPath()
+        for (let i = from; i <= to; i++) {
+          const px = g.x(i)
+          const py = g.y(DATA[i].close)
+          if (i === from) ctx.moveTo(px, py)
+          else ctx.lineTo(px, py)
+        }
+        ctx.stroke()
+      })
+
+      current = { g, runs }
+      destroyed = false
+    }
+
+    const resize = (width, height) => {
+      if (destroyed) return null
+      render(width, height)
+      return state()
+    }
+
+    const destroy = () => {
+      if (ctx !== null) ctx.clearRect(0, 0, canvas.width, canvas.height)
+      canvas.remove()
+      canvas = null
+      ctx = null
+      current = null
+      destroyed = true
+      return { destroyed }
+    }
+
+    const rebuild = (width, height) => {
+      const host = document.querySelector('#wrap')
+      canvas = document.createElement('canvas')
+      canvas.id = 'canvas'
+      host.appendChild(canvas)
+      render(width, height)
+      return state()
+    }
+
+    const measurements = () => {
+      if (current === null) return null
+      const { g, runs } = current
+      return {
+        width: g.width, height: g.height,
+        plot: { left: g.left, top: g.top, right: g.right, bottom: g.bottom },
+        yMin: g.yMin, yMax: g.yMax,
+        runs,
+        bars: DATA.map((bar, index) => ({
+          index,
+          valid: isValid(bar),
+          x: Math.round(g.x(index)),
+          yHigh: bar === undefined || !Number.isFinite(bar.high) ? null : Math.round(g.y(bar.high)),
+          yLow: bar === undefined || !Number.isFinite(bar.low) ? null : Math.round(g.y(bar.low)),
+          yClose: bar === undefined || !Number.isFinite(bar.close) ? null : Math.round(g.y(bar.close))
+        }))
+      }
+    }
+
+    // Pixel classification over the three columns around a bar's centre so a
+    // single anti-aliased column cannot decide a result.
+    const scanX = (center, columns = 3) => {
+      if (current === null) return null
+      const cx = Math.round(center)
+      const width = canvas.width
+      const height = canvas.height
+      let blueTop = -1
+      let blueBottom = -1
+      let blueCount = 0
+      let redTop = -1
+      let redBottom = -1
+      let redCount = 0
+      const half = Math.max(0, Math.floor((columns - 1) / 2))
+      const sample = Math.max(0, cx - half)
+      const span = Math.min(columns, width - sample)
+      const image = ctx.getImageData(sample, 0, span, height).data
+      for (let y = 0; y < height; y++) {
+        for (let dx = 0; dx < span; dx++) {
+          const offset = (y * span + dx) * 4
+          const r = image[offset]
+          const gr = image[offset + 1]
+          const b = image[offset + 2]
+          const a = image[offset + 3]
+          if (a < 200) continue
+          const isBlue = b > 200 && b - r > 20 && b - gr > 10
+          const isRed = r > 200 && r - b > 100 && r - gr > 100
+          if (isBlue) {
+            blueCount++
+            if (blueTop === -1) blueTop = y
+            blueBottom = y
+          } else if (isRed) {
+            redCount++
+            if (redTop === -1) redTop = y
+            redBottom = y
+          }
+        }
+      }
+      return { index: null, x: cx, blueTop, blueBottom, blueCount, redTop, redBottom, redCount }
+    }
+
+    const scan = index => {
+      if (current === null) return null
+      const cx = current.g.x(index)
+      const height = canvas.height
+      const image = ctx.getImageData(cx, 0, 1, height).data
+      let blueTop = -1
+      let blueBottom = -1
+      let blueCount = 0
+      let redTop = -1
+      let redBottom = -1
+      let redCount = 0
+      for (let y = 0; y < height; y++) {
+        const offset = y * 4
+        const r = image[offset]
+        const gr = image[offset + 1]
+        const b = image[offset + 2]
+        if (image[offset + 3] < 200) continue
+        if (b > 200 && b - r > 20 && b - gr > 10) {
+          blueCount++
+          if (blueTop === -1) blueTop = y
+          blueBottom = y
+        } else if (r > 200 && r - b > 100 && r - gr > 100) {
+          redCount++
+          if (redTop === -1) redTop = y
+          redBottom = y
+        }
+      }
+      return { index, x: cx, blueTop, blueBottom, blueCount, redTop, redBottom, redCount }
+    }
+
+    const scanAll = () => {
+      if (current === null) return null
+      return {
+        bars: DATA.map((_bar, index) => scan(index)),
+        // Columns strictly inside the break gap, which must stay untouched.
+        gap: current.runs.length > 1
+          ? current.runs.slice(0, -1).map((run, position) => {
+            const from = Math.round(current.g.x(run[1])) + 2
+            const nextStart = Math.round(current.g.x(current.runs[position + 1][0])) - 2
+            let blue = 0
+            let red = 0
+            const height = canvas.height
+            const width = canvas.width
+            for (let x = Math.max(0, from); x <= Math.min(width - 1, nextStart); x++) {
+              const image = ctx.getImageData(x, 0, 1, height).data
+              for (let y = 0; y < height; y++) {
+                const offset = y * 4
+                const r = image[offset]
+                const g2 = image[offset + 1]
+                const b = image[offset + 2]
+                if (b > 200 && b - r > 20 && b - g2 > 10) blue++
+                else if (r > 200 && r - b > 100 && r - g2 > 100) red++
+              }
+            }
+            return { columns: [Math.max(0, from), Math.min(width - 1, nextStart)], blue, red }
+          })
+          : []
+      }
+    }
+
+    // Whole-canvas extent, used to prove the band never reaches the price-axis
+    // baseline and never leaves the union of valid high/low.
+    const extent = () => {
+      if (current === null) return null
+      const width = canvas.width
+      const height = canvas.height
+      const image = ctx.getImageData(0, 0, width, height).data
+      let blueTop = -1
+      let blueBottom = -1
+      let redTop = -1
+      let redBottom = -1
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const offset = (y * width + x) * 4
+          const r = image[offset]
+          const gr = image[offset + 1]
+          const b = image[offset + 2]
+          if (b > 200 && b - r > 20 && b - gr > 10) {
+            if (blueTop === -1) blueTop = y
+            blueBottom = y
+          } else if (r > 200 && r - b > 100 && r - gr > 100) {
+            if (redTop === -1) redTop = y
+            redBottom = y
+          }
+        }
+      }
+      return { blueTop, blueBottom, redTop, redBottom, width, height }
+    }
+
+    const exportImage = (type) => {      if (current === null) return null
+      const url = canvas.toDataURL(type, 0.92)
+      const image = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+      let nonBlank = 0
+      for (let i = 0; i < image.length; i += 4) {
+        if (image[i + 3] > 0 && (image[i] < 250 || image[i + 1] < 250 || image[i + 2] < 250)) nonBlank++
+      }
+      return { type, length: url.length, prefix: url.slice(0, 22), width: canvas.width, height: canvas.height, nonBlank }
+    }
+
+    const state = () => {
+      if (current === null) return { destroyed: true }
+      return { destroyed: false, ...measurements() }
+    }
+
+    // Start at the natural size of the wrapper once layout is known.
+    const boot = () => {
+      const width = document.querySelector('#wrap').clientWidth
+      render(width, 420)
+      document.body.dataset.ready = 'true'
+    }
+    boot()
+
+    window.v171 = { state, measurements, scan, scanX, scanAll, extent, resize, destroy, rebuild, exportImage, data: DATA, colors: COLORS }
+  </script>
+</body>
+</html>
