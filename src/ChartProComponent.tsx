@@ -86,6 +86,29 @@ export function isIndicatorTooltipFeatureEvent (data: unknown): data is { paneId
     typeof event.feature === 'object' && event.feature !== null && typeof (event.feature as { id?: unknown }).id === 'string'
 }
 
+/**
+ * A `Datafeed` may keep calling the callback it was handed by `subscribe` after
+ * `unsubscribe`, or deliver once more while the chart has already moved to
+ * another symbol/period. The loader therefore binds every realtime callback to
+ * a monotonic generation: only the newest generation forwards data (and alert
+ * evaluation) to the chart, and `unsubscribeBar` / destroy invalidate it.
+ * This is internal plumbing, not a public cancellation token.
+ */
+export interface LiveSubscriptionGate {
+  begin: () => number
+  invalidate: () => void
+  accepts: (generation: number) => boolean
+}
+
+export function createLiveSubscriptionGate (): LiveSubscriptionGate {
+  let generation = 0
+  return {
+    begin: () => ++generation,
+    invalidate: () => { ++generation },
+    accepts: (value: number) => value === generation && value > 0
+  }
+}
+
 const ChartProComponent: Component<ChartProComponentProps> = props => {
   let widgetRef: HTMLDivElement | undefined = undefined
   let widget: Nullable<Chart> = null
@@ -1061,6 +1084,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
       let dataRequestId = 0
       let liveSubscribed = false
+      const liveGate = createLiveSubscriptionGate()
       const dataLoader: DataLoader = {
         getBars: async ({ type, timestamp, symbol, period, callback }) => {
           const requestId = ++dataRequestId
@@ -1120,7 +1144,11 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         subscribeBar: ({ symbol, period, callback }) => {
           if (replayData === null) {
             liveSubscribed = true
+            const generation = liveGate.begin()
             props.datafeed.subscribe(symbol as unknown as SymbolInfo, toDatafeedPeriod(period), data => {
+              // Late or orphaned delivery: the subscription that was handed this
+              // callback has been released, replaced or the chart destroyed.
+              if (!liveGate.accepts(generation)) return
               evaluateAlerts(data)
               callback(data)
             })
@@ -1128,6 +1156,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         },
         unsubscribeBar: ({ symbol, period }) => {
           ++dataRequestId
+          liveGate.invalidate()
           if (liveSubscribed) {
             liveSubscribed = false
             props.datafeed.unsubscribe(symbol as unknown as SymbolInfo, toDatafeedPeriod(period))

@@ -34,6 +34,7 @@ new KLineChartPro(
 + `timezone` 时区
 + `mainIndicators` 主图指标
 + `subIndicators` 副图指标
++ `datafeed` 行情数据源。切换 `symbol`/`period`、触发内部数据重置的公开操作或 `destroy()` 时 Pro 会先调用 `unsubscribe()`；此后数据源再通过旧回调推送的 bar（包括迟到的一次）会被忽略，既不写入当前图表也不评估告警，因此无需额外的取消令牌。
 + `exportIndicatorTemplates()` 导出当前已存在指标的模板列表。模板仅包含名称、计算参数、可见状态和主图/副图位置，可直接 JSON 序列化。
 + `applyIndicatorTemplate(template)` 将模板应用到当前图表中同名、同位置的已存在指标；成功返回 `true`，指标不存在或模板无效时返回 `false`。
 

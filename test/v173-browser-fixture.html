@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; }
+    #chart { width: 100%; height: 560px; }
+  </style>
+</head>
+<body>
+  <div id="chart"></div>
+  <script type="module">
+    import { KLineChartPro } from '/KLineChartPro/dist/klinecharts-pro.js'
+
+    /*
+     * v1.7.3 fixture: a mock Datafeed that never stops delivering by itself.
+     * Every history request stays pending until the check resolves or rejects it
+     * by (ticker, period), and every `subscribe` callback is kept forever, even
+     * after `unsubscribe` — that is the "provider ignores the release and pushes
+     * late" case the live-generation gate has to survive. No timers are used for
+     * data ordering: assertions are driven by explicit resolve/reject/deliver
+     * calls only.
+     */
+
+    const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+    const PERIOD_5M = { multiplier: 5, timespan: 'minute', text: '5m' }
+    const PERIOD_15M = { multiplier: 15, timespan: 'minute', text: '15m' }
+    const PERIOD_30M = { multiplier: 30, timespan: 'minute', text: '30m' }
+
+    // Zigzag with strict local extrema so a bar's own column window resolves to
+    // exactly its `high` / `low` vertex; the ramp supplies many distinct price
+    // levels, so the price-to-pixel fit is a real fit and not a two-point identity.
+    const createBars = (base, baseHigh, baseLow, baseClose, step) => Array.from({ length: 20 }, (_, index) => {
+      const ramp = Math.floor(index / 2)
+      const up = index % 2 === 0
+      const high = baseHigh + ramp + (up ? 2 : -2)
+      const low = baseLow + ramp + (up ? -2 : 2)
+      const close = baseClose + ramp + (up ? 10 : -10)
+      return { timestamp: base + index * 60000, open: Math.round((high + low) / 2), high, low, close, volume: 100 + index }
+    })
+
+    // AAA trades around 100 (56..161), BBB around 980 (946..1021). A leak from
+    // one series into the other is therefore impossible to miss on the canvas.
+    const DATA = {
+      AAA: createBars(1700000000000, 150, 58, 106, 60000),
+      BBB: createBars(1700200000000, 1000, 950, 980, 60000)
+    }
+
+    const calls = { history: [], subscriptions: [], unsubscribes: [] }
+
+    // Pro hands the Datafeed `{ timespan, multiplier, text: '' }`, so the period
+    // label has to be derived from the two fields that are actually populated.
+    const label = period => `${period.timespan}:${period.multiplier}`
+
+    const datafeed = {
+      searchSymbols: async () => [],
+      getHistoryKLineData: (symbol, period, from, to) => {
+        const ticker = symbol.ticker
+        const bars = DATA[ticker] ?? []
+        // Backward pagination (older than the fixture) resolves empty at once, so
+        // the core loader never stays stuck in `_loading`.
+        if (bars.length > 0 && Number.isFinite(to) && to < bars[0].timestamp) return Promise.resolve([])
+        return new Promise((resolve, reject) => {
+          calls.history.push({ ticker, period: label(period), from, to, resolve, reject, settled: false })
+        })
+      },
+      subscribe: (symbol, period, callback) => {
+        calls.subscriptions.push({ ticker: symbol.ticker, period: label(period), callback, active: true })
+      },
+      unsubscribe: (symbol, period) => {
+        calls.unsubscribes.push({ ticker: symbol.ticker, period: label(period) })
+        const entry = [...calls.subscriptions].reverse().find(item => item.active && item.ticker === symbol.ticker && item.period === label(period))
+        if (entry !== undefined) entry.active = false
+      }
+    }
+
+    const create = (chartType = 'hlc_area') => new KLineChartPro({
+      container: document.querySelector('#chart'),
+      symbol: { ticker: 'AAA', name: 'Lifecycle fixture', pricePrecision: 2, volumePrecision: 0 },
+      period: PERIOD_1M,
+      chartType,
+      locale: 'en-US',
+      theme: 'light',
+      datafeed,
+      mainIndicators: ['MA'],
+      subIndicators: ['VOL']
+    })
+
+    let pro = create()
+    let destroyed = false
+    let dateRangeResult = null
+
+    // Pure colours only: blue band, red close, green calibration markers. Price
+    // marks and indicator lines are neutralised so nothing else can be classified
+    // as band, close or marker ink.
+    const styleFixture = () => {
+      pro.setStyles({
+        yAxis: { size: 80 },
+        candle: {
+          area: {
+            lineColor: '#ff0000',
+            lineSize: 2,
+            value: 'close',
+            smooth: false,
+            point: {
+              show: false,
+              color: '#00ff00',
+              radius: 2,
+              rippleColor: 'rgba(0, 255, 0, 0.3)',
+              rippleRadius: 10,
+              animation: false,
+              animationDuration: 0
+            }
+          },
+          hlcArea: { rangeColor: '#0000ff', rangeFillColor: 'rgba(0, 0, 255, 0.25)' },
+          priceMark: {
+            show: false,
+            high: { show: false, color: '#888888' },
+            low: { show: false, color: '#888888' },
+            last: {
+              show: false,
+              upColor: '#888888', downColor: '#888888', noChangeColor: '#888888',
+              line: { show: false }, text: { show: false }
+            }
+          }
+        },
+        indicator: {
+          lastValueMark: { show: false },
+          lines: [
+            { color: '#888888' }, { color: '#888888' }, { color: '#888888' },
+            { color: '#888888' }, { color: '#888888' }
+          ]
+        }
+      })
+    }
+
+    const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 120))
+
+    const mainCanvas = () => {
+      const canvases = [...document.querySelectorAll('#chart canvas')].filter(canvas => canvas.width > 0 && canvas.height > 0)
+      if (canvases.length === 0) return null
+      return canvases.reduce((tallest, canvas) => (canvas.height > (tallest?.height ?? 0) ? canvas : tallest), null)
+    }
+    const pixelsOf = () => {
+      const canvas = mainCanvas()
+      if (canvas === null) return null
+      const ctx = canvas.getContext('2d')
+      const { data: pixels } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      return { pixels, width: canvas.width, height: canvas.height }
+    }
+
+    // The candle canvas is transparent, so the band fill keeps alpha 0.25 (64)
+    // and the 1px outline sits at 111-255. Geometry reads a looser "band ink"
+    // predicate so sharp vertices are never eroded by their fractional coverage.
+    const isBandInk = (r, g, b, a) => b > 200 && r < 80 && g < 80 && a > 8
+    const isClose = (r, g, b, a) => r > 200 && g < 70 && b < 70 && a >= 200
+    const isMarker = (r, g, b, a) => g > 225 && r < 70 && b < 70 && a >= 200
+    const isGreenInk = (r, g, b, a) => g > 110 && g < 215 && r < 40 && b < 40 && a > 40
+
+    // Green circles drawn by the public `line_with_markers` type locate the bar
+    // centres without reading private geometry.
+    const markers = () => {
+      const image = pixelsOf()
+      if (image === null) return []
+      const { pixels, width, height } = image
+      const columns = []
+      for (let x = 0; x < width; x++) {
+        let count = 0
+        for (let y = 0; y < height; y++) {
+          const i = (y * width + x) * 4
+          if (isMarker(pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3])) count++
+        }
+        if (count > 0) columns.push(x)
+      }
+      const clusters = []
+      let current = null
+      columns.forEach(x => {
+        if (current === null || x - current.x2 > 2) {
+          current = { x1: x, x2: x }
+          clusters.push(current)
+        } else {
+          current.x2 = x
+        }
+      })
+      return clusters.map(cluster => Math.round((cluster.x1 + cluster.x2) / 2))
+    }
+
+    // Geometry reads the well-covered 1px outline (alpha > 100): at ~10px bar
+    // spacing the band edge only moves ~1.5px per column, so a strict threshold
+    // never erodes a vertex, while the faint antialiasing row above a peak stays
+    // out of the measurement. The loose predicate is kept for ink counting only.
+    const isBandEdgeInk = (r, g, b, a) => b > 200 && r < 80 && g < 80 && a > 100
+
+    const columnAt = (x) => {
+      const image = pixelsOf()
+      if (image === null) return null
+      const { pixels, width, height } = image
+      let top = -1
+      let bottom = -1
+      let bandInk = 0
+      let closeInk = 0
+      let closeMin = -1
+      let closeMax = -1
+      if (x < 0 || x >= width) return { x, top, bottom, bandInk, closeInk, closeMin, closeMax }
+      for (let y = 0; y < height; y++) {
+        const i = (y * width + x) * 4
+        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2], a = pixels[i + 3]
+        if (a < 8) continue
+        if (isBandInk(r, g, b, a)) bandInk++
+        if (isBandEdgeInk(r, g, b, a)) {
+          if (top < 0) top = y
+          bottom = y
+        }
+        if (isClose(r, g, b, a)) {
+          closeInk++
+          if (closeMin < 0) closeMin = y
+          closeMax = y
+        }
+      }
+      return { x, top, bottom, bandInk, closeInk, closeMin, closeMax }
+    }
+
+    // The marker centre is the bar's own vertex column, so geometry is read from
+    // that single column; the +/-1 neighbours only contribute ink counts, which
+    // keeps the break-gap assertion from missing a faint closing edge.
+    const columnWindow = (x) => {
+      const center = columnAt(x)
+      const parts = [columnAt(x - 1), center, columnAt(x + 1)].filter(Boolean)
+      return {
+        ...center,
+        bandInk: parts.reduce((sum, item) => sum + item.bandInk, 0),
+        closeInk: parts.reduce((sum, item) => sum + item.closeInk, 0)
+      }
+    }
+
+    const measure = (xs) => xs.map(columnWindow)
+
+    const inkColumns = () => {
+      const image = pixelsOf()
+      if (image === null) return []
+      const { pixels, width, height } = image
+      const out = []
+      for (let x = 0; x < width; x++) {
+        let band = 0
+        let close = 0
+        for (let y = 0; y < height; y++) {
+          const i = (y * width + x) * 4
+          const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2], a = pixels[i + 3]
+          if (a < 8) continue
+          if (isBandInk(r, g, b, a)) band++
+          if (isClose(r, g, b, a)) close++
+        }
+        out.push([band, close])
+      }
+      return out
+    }
+
+    const state = () => {
+      const callsView = {
+        pendingHistory: calls.history.filter(entry => !entry.settled).map(entry => `${entry.ticker}:${entry.period}`),
+        subscriptions: calls.subscriptions.map((entry, index) => ({ index, ticker: entry.ticker, period: entry.period, active: entry.active })),
+        unsubscribes: calls.unsubscribes.map(entry => `${entry.ticker}:${entry.period}`)
+      }
+      // A destroyed instance has no chart behind it; its public getters throw by
+      // design, so only the Datafeed bookkeeping is reported afterwards.
+      if (destroyed) {
+        return { type: null, coreType: null, rangeColor: null, closeColor: null, visible: null, indicators: [], drawings: 0, ...callsView }
+      }
+      const styles = pro.getStyles()
+      const candle = styles.candle ?? {}
+      return {
+        type: pro.getChartType(),
+        coreType: candle.type,
+        rangeColor: candle.hlcArea?.rangeColor ?? null,
+        closeColor: candle.area?.lineColor ?? null,
+        visible: pro.getVisibleTimeRange(),
+        indicators: pro.exportIndicatorTemplates().map(item => item.name),
+        drawings: pro.getDrawingObjects().length,
+        ...callsView
+      }
+    }
+
+    const findPending = (ticker, periodText) => calls.history.find(entry => !entry.settled && entry.ticker === ticker && entry.period === periodText) ?? null
+    const barsFor = (ticker, periodText) => {
+      const bars = DATA[ticker]
+      // 5m / 15m / 30m reuse the same canonical bars so the price geometry is
+      // identical across period switches; only the request label differs.
+      return bars.map(item => ({ ...item }))
+    }
+
+    const resolveHistory = async (ticker, periodText) => {
+      const entry = findPending(ticker, periodText)
+      if (entry === null) return false
+      entry.settled = true
+      entry.resolve(barsFor(ticker, periodText))
+      await settle()
+      await settle()
+      return true
+    }
+    const rejectHistory = async (ticker, periodText) => {
+      const entry = findPending(ticker, periodText)
+      if (entry === null) return false
+      entry.settled = true
+      entry.reject(new Error('stale history'))
+      await settle()
+      await settle()
+      return true
+    }
+
+    // Delivering through a retained callback is exactly what a provider that
+    // ignores `unsubscribe` does; the fixture never checks whether it is active.
+    const deliver = async (index, bar) => {
+      const entry = calls.subscriptions[index]
+      if (entry === undefined) return false
+      entry.callback(bar)
+      await settle()
+      return true
+    }
+
+    const alerts = []
+    pro.onAlert(event => alerts.push(event))
+
+    const setType = async (type) => {
+      pro.setChartType(type)
+      await settle()
+      return state()
+    }
+    const screenshot = async () => {
+      const button = document.querySelector('button[aria-label="Screenshot"]')
+      button?.click()
+      await settle()
+      const image = document.querySelector('img[src^="data:image/jpeg"]')
+      return { clicked: !!button, exported: image?.getAttribute('src')?.startsWith('data:image/jpeg;base64,') ?? false }
+    }
+    const rebuild = async () => {
+      pro = create()
+      destroyed = false
+      await settle()
+      // Same measurable styles as the first instance, so the rebuilt chart can
+      // be compared pixel by pixel with the destroyed one.
+      styleFixture()
+      await settle()
+      return true
+    }
+
+    await styleFixture()
+    await settle()
+
+    window.v173 = {
+      data: () => DATA,
+      settle,
+      state,
+      markers,
+      measure,
+      columnAt,
+      columnWindow,
+      inkColumns,
+      resolveHistory,
+      rejectHistory,
+      deliver,
+      alerts: () => alerts.map(event => ({ ...event })),
+      clearAlerts: () => { alerts.length = 0 },
+      setAlertRules: (rules) => { alerts.length = 0; pro.setAlertRules(rules) },
+      setSymbol: async (ticker) => {
+        pro.setSymbol({ ticker, name: `${ticker} fixture`, pricePrecision: 2, volumePrecision: 0 })
+        await settle()
+        return state()
+      },
+      setPeriod: async (text) => {
+        const period = { '1m': PERIOD_1M, '5m': PERIOD_5M, '15m': PERIOD_15M, '30m': PERIOD_30M }[text]
+        pro.setPeriod(period)
+        await settle()
+        return state()
+      },
+      setDateRange: async (from, to) => {
+        dateRangeResult = pro.setDateRange({ from, to })
+        await settle()
+        return state()
+      },
+      dateRangeResult: async () => await dateRangeResult,
+      setType,
+      destroy: async () => {
+        pro.destroy()
+        destroyed = true
+        await settle()
+        return { children: document.querySelector('#chart').children.length, state: calls.subscriptions.map(entry => entry.active) }
+      },
+      rebuild,
+      screenshot,
+      resize: () => window.dispatchEvent(new Event('resize')),
+      canvasSize: () => [...document.querySelectorAll('#chart canvas')].map(canvas => `${canvas.width}x${canvas.height}`),
+      workspace: () => pro.exportWorkspace(),
+      replaceDrawing: () => pro.replaceDrawingObjects([{ name: 'segment', groupId: 'drawing_tools', paneId: 'candle_pane', points: [{ timestamp: DATA.AAA[1].timestamp, value: 60 }, { timestamp: DATA.AAA[3].timestamp, value: 150 }], visible: true, lock: false, mode: 'normal' }])
+    }
+
+    window.v173.replaceDrawing()
+    await settle()
+    performance.mark('v173-ready')
+    document.body.dataset.ready = 'true'
+  </script>
+</body>
+</html>
