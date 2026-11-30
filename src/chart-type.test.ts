@@ -8,7 +8,19 @@ describe('chart type', () => {
     expect(toCoreChartType('line_with_markers')).toBe('line_with_markers')
     expect(toCoreChartType('step_line')).toBe('step_line')
     expect(toCoreChartType('column')).toBe('column')
+    expect(toCoreChartType('hlc_bars')).toBe('hlc')
     expect(toCoreChartType('hollow_candles')).toBe('candle_up_stroke')
+  })
+
+  it('reads hlc_bars back exactly instead of flattening it into bar', () => {
+    expect(fromCoreChartType('hlc')).toBe('hlc_bars')
+    expect(fromCoreChartType('ohlc')).toBe('bar')
+    expect(resolveChartType({ candle: { type: 'hlc' } })).toBe('hlc_bars')
+    expect(resolveChartType({ candle: { type: 'hlc', bar: { compareRule: 'previous_close' } } })).toBe('hlc_bars')
+  })
+
+  it('keeps hlc in the Workspace whitelist', () => {
+    expect(normalizeCoreCandleType('hlc')).toBe('hlc')
   })
 
   it('reads line_with_markers and step_line back exactly', () => {
@@ -39,6 +51,17 @@ describe('chart type', () => {
     const stepWorkspace = { styles: { candle: { type: toCoreChartType('step_line') } } }
     expect(fromCoreChartType(stepWorkspace.styles.candle.type)).toBe('step_line')
     expect(stepWorkspace.styles.candle.type).toBe('step_line')
+
+    const hlcWorkspace = { styles: { candle: { type: toCoreChartType('hlc_bars') } } }
+    expect(fromCoreChartType(hlcWorkspace.styles.candle.type)).toBe('hlc_bars')
+    expect(hlcWorkspace.styles.candle.type).toBe('hlc')
+  })
+
+  it('never rewrites the neighbouring candle types while handling hlc', () => {
+    for (const type of ['candle_up_stroke', 'candle_down_stroke', 'candle_stroke', 'candle_solid'] as const) {
+      expect(normalizeCoreCandleType(type)).toBe(type)
+      expect(fromCoreChartType(type)).toBe('candlestick')
+    }
   })
 
   it('writes the hollow preset as both core fields in one patch', () => {

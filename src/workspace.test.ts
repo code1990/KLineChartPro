@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { fromCoreChartType, resolveChartType, toCoreChartType } from './chart-type'
+import { fromCoreChartType, normalizeCoreCandleType, resolveChartType, toCoreChartType } from './chart-type'
 import { createWorkspaceOverlay, isWorkspace } from './workspace'
 
 describe('workspace', () => {
@@ -46,5 +46,20 @@ describe('workspace', () => {
     expect(resolveChartType(wire.styles)).toBe('hollow_candles')
     expect(wire.styles.candle.bar.compareRule).toBe('previous_close')
     expect(JSON.stringify(wire)).not.toContain('hollow_candles')
+  })
+
+  it('roundtrips an hlc_bars chart type with a previous-close rule', () => {
+    const workspace = {
+      version: 1 as const, symbol: {}, period: {}, theme: 'light', locale: 'en-US', timezone: 'Etc/UTC',
+      styles: { candle: { type: 'hlc', bar: { compareRule: 'previous_close' } } },
+      cssVariables: {}, indicators: [], overlays: []
+    }
+    expect(isWorkspace(workspace)).toBe(true)
+    expect(fromCoreChartType(workspace.styles.candle.type)).toBe('hlc_bars')
+    const wire = JSON.parse(JSON.stringify(workspace))
+    expect(isWorkspace(wire)).toBe(true)
+    expect(normalizeCoreCandleType(wire.styles.candle.type)).toBe('hlc')
+    expect(fromCoreChartType(wire.styles.candle.type)).toBe('hlc_bars')
+    expect(wire.styles.candle.bar.compareRule).toBe('previous_close')
   })
 })

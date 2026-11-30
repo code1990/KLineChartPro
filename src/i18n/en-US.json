@@ -109,6 +109,7 @@
   "candle_up_stroke": "Candle Up Stroke",
   "candle_down_stroke": "Candle Down Stroke",
   "ohlc": "OHLC",
+  "hlc": "HLC bars",
   "area": "Area",
   "line": "Line",
   "line_with_markers": "Line with markers",
