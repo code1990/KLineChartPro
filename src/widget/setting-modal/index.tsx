@@ -22,6 +22,7 @@ import type { SelectDataSourceItem } from '../../component'
 
 import i18n from '../../i18n'
 import { getOptions } from './data'
+import { DEFAULT_CANDLE_COMPARE_RULE, HOLLOW_CANDLES_COMPARE_RULE, HOLLOW_CANDLES_CORE_TYPE, HOLLOW_CANDLES_PRESET_KEY, isHollowCandlesPresetKey, toCoreStylePatch, type ChartType } from '../../chart-type'
 import type { AxisPriceScale, PriceScaleOptions } from '../../price-scale'
 import type { SeriesStyleEdit } from '../../series-style'
 
@@ -34,6 +35,7 @@ export interface SeriesStyleTarget {
 
 export interface SettingModalProps {
   locale: string
+  chartType?: ChartType
   currentStyles: Styles
   priceScales: AxisPriceScale[]
   onClose: () => void
@@ -69,6 +71,17 @@ const SettingModal: Component<SettingModalProps> = props => {
 
   const currentAxis = (): AxisPriceScale | undefined => props.priceScales.find(axis => `${axis.paneId}:${axis.axisId}` === axisKey())
 
+  // Read the preset from the modal's own style mirror. The host chart type is a
+  // derived value that can lag one render behind, and a stale Select value makes
+  // re-selecting the same preset a no-op.
+  const presetFromStyles = (): ChartType | string => {
+    const candle = (styles() as { candle?: { type?: unknown, bar?: { compareRule?: unknown } } }).candle
+    const type = candle?.type
+    const compareRule = candle?.bar?.compareRule
+    if (type === HOLLOW_CANDLES_CORE_TYPE && compareRule === HOLLOW_CANDLES_COMPARE_RULE) return HOLLOW_CANDLES_PRESET_KEY
+    return typeof type === 'string' ? type : props.chartType ?? ''
+  }
+
   const update = (option: SelectDataSourceItem, newValue: any) => {
     if (option.key === 'yAxis.type' || option.key === 'yAxis.reverse' || option.key === 'yAxis.locked') {
       const patch = option.key === 'yAxis.type' ? { mode: newValue } : option.key === 'yAxis.reverse' ? { inverted: newValue } : { locked: newValue }
@@ -81,12 +94,30 @@ const SettingModal: Component<SettingModalProps> = props => {
       return
     }
     const style = {}
-    lodashSet(style, option.key, newValue)
     const ss = utils.clone(styles())
-    lodashSet(ss, option.key, newValue)
+    if (option.key === 'candle.type' && isHollowCandlesPresetKey(newValue)) {
+      // The preset is a named Pro type, not a core candle.type. Applying it
+      // must write both core fields in one patch, otherwise the chart is left
+      // with a half-preset whose colors still use the wrong comparison rule.
+      const patch = toCoreStylePatch(HOLLOW_CANDLES_PRESET_KEY)
+      lodashSet(style, 'candle.type', patch.candle.type)
+      lodashSet(style, 'candle.bar.compareRule', patch.candle.bar?.compareRule)
+      lodashSet(ss, 'candle.type', patch.candle.type)
+      lodashSet(ss, 'candle.bar.compareRule', patch.candle.bar?.compareRule)
+    } else {
+      lodashSet(style, option.key, newValue)
+      lodashSet(ss, option.key, newValue)
+      // Leaving the preset restores the default comparison rule in the same
+      // patch the host applies, so the local mirror cannot keep showing the
+      // preset's previous-close colors.
+      if (option.key === 'candle.type' && presetFromStyles() === HOLLOW_CANDLES_PRESET_KEY) {
+        lodashSet(style, 'candle.bar.compareRule', DEFAULT_CANDLE_COMPARE_RULE)
+        lodashSet(ss, 'candle.bar.compareRule', DEFAULT_CANDLE_COMPARE_RULE)
+      }
+    }
     setStyles(ss)
     setOptions(options().map(op => ({ ...op })))
-    props.onChange(style)
+    props.onChange(style as DeepPartial<Styles>)
   }
 
   return (
@@ -129,12 +160,15 @@ const SettingModal: Component<SettingModalProps> = props => {
                   : option.key === 'yAxis.locked'
                     ? priceScale().locked
                     : utils.formatValue(styles(), option.key)
+              // A preset has no single core candle.type, so its Select must be
+              // driven by the complete style pair, not by the raw core value.
+              const selectValue = option.key === 'candle.type' ? presetFromStyles() : value
               switch (option.component) {
                 case 'select': {
                   component = (
                     <Select
                       style={{ width: '120px' }}
-                      value={option.dataSource?.find(item => item.key === value)?.text ?? i18n(value as string, props.locale)}
+                      value={option.dataSource?.find(item => item.key === selectValue)?.text ?? i18n(selectValue as string, props.locale)}
                       dataSource={option.dataSource}
                       onSelected={(data) => {
                         const newValue = (data as SelectDataSourceItem).key

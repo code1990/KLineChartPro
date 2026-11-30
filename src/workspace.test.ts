@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { fromCoreChartType } from './chart-type'
+import { fromCoreChartType, resolveChartType, toCoreChartType } from './chart-type'
 import { createWorkspaceOverlay, isWorkspace } from './workspace'
 
 describe('workspace', () => {
@@ -30,5 +30,21 @@ describe('workspace', () => {
     expect(isWorkspace(workspace)).toBe(true)
     expect(workspace.styles.candle.type).toBe('step_line')
     expect(fromCoreChartType(workspace.styles.candle.type)).toBe('step_line')
+  })
+
+  it('roundtrips a hollow_candles preset through complete workspace styles', () => {
+    const workspace = {
+      version: 1 as const, symbol: {}, period: {}, theme: 'light', locale: 'en-US', timezone: 'Etc/UTC',
+      styles: { candle: { type: 'candle_up_stroke', bar: { compareRule: 'previous_close' } } },
+      cssVariables: {}, indicators: [], overlays: []
+    }
+    expect(isWorkspace(workspace)).toBe(true)
+    expect(resolveChartType(workspace.styles)).toBe('hollow_candles')
+    expect(toCoreChartType(resolveChartType(workspace.styles))).toBe('candle_up_stroke')
+    const wire = JSON.parse(JSON.stringify(workspace))
+    expect(isWorkspace(wire)).toBe(true)
+    expect(resolveChartType(wire.styles)).toBe('hollow_candles')
+    expect(wire.styles.candle.bar.compareRule).toBe('previous_close')
+    expect(JSON.stringify(wire)).not.toContain('hollow_candles')
   })
 })

@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; }
+    #chart { width: 100%; height: 560px; }
+  </style>
+</head>
+<body>
+  <div id="chart"></div>
+  <script type="module">
+    import { KLineChartPro } from '/KLineChartPro/dist/klinecharts-pro.js'
+
+    const period = { multiplier: 1, timespan: 'minute', text: '1m' }
+    // Six fixed OHLC bars exercising the two independent comparisons:
+    //  - body hollow/solid is decided by this bar's close > open
+    //  - color is decided by this bar's close vs the PREVIOUS bar's close
+    // bar 2 rises vs its open but falls vs the previous close, so it is a
+    // hollow DOWN-colored candle. Bar 4 falls vs its open but rises vs the
+    // previous close, so it is a solid UP-colored candle.
+    const bars = [
+      { open: 50, close: 50, high: 52, low: 48 },
+      { open: 40, close: 60, high: 62, low: 38 },
+      { open: 30, close: 45, high: 47, low: 28 },
+      { open: 45, close: 55, high: 57, low: 43 },
+      { open: 70, close: 60, high: 72, low: 58 },
+      { open: 50, close: 65, high: 67, low: 48 }
+    ]
+    const data = bars.map((bar, index) => ({ timestamp: 1700000000000 + index * 60000, ...bar, volume: 100 + index }))
+    // The loader asks for a page anchored at "now" and then walks backwards.
+    // The fixture bars are fixed in 2023, so an older-history request must
+    // report "no more data" (otherwise the same six bars are appended over and
+    // over until the viewport fills with a tiled pattern), while a request for
+    // the latest page is served from the fixed array.
+    const datafeed = {
+      searchSymbols: async () => [],
+      getHistoryKLineData: async (_symbol, _period, from, to) => {
+        if (Number.isFinite(to) && to < data[0].timestamp) return []
+        if (Number.isFinite(from) && from > data[data.length - 1].timestamp) return data
+        return data.filter(item => (!Number.isFinite(from) || item.timestamp >= from) && (!Number.isFinite(to) || item.timestamp <= to))
+      },
+      subscribe: () => {},
+      unsubscribe: () => {}
+    }
+    const create = () => new KLineChartPro({
+      container: document.querySelector('#chart'),
+      symbol: { ticker: 'HC', name: 'Hollow fixture', pricePrecision: 2, volumePrecision: 0 },
+      period,
+      locale: 'en-US',
+      theme: 'light',
+      datafeed,
+      mainIndicators: ['MA'],
+      subIndicators: ['VOL']
+    })
+    let pro = create()
+    pro.replaceDrawingObjects([{ name: 'segment', groupId: 'drawing_tools', paneId: 'candle_pane', points: [{ timestamp: data[1].timestamp, value: 55 }, { timestamp: data[4].timestamp, value: 65 }], visible: true, lock: false, mode: 'normal' }])
+
+    const styleFixture = () => {
+      // Pure red/green/blue must come only from candle bodies. Core's last
+      // price mark draws a dashed pure-colored line and the default MA lines
+      // include a pure blue, so both are neutralized here.
+      pro.setStyles({
+        candle: {
+          bar: {
+            upColor: '#ff0000', downColor: '#00ff00', noChangeColor: '#0000ff',
+            upBorderColor: '#ff0000', downBorderColor: '#00ff00', noChangeBorderColor: '#0000ff',
+            upWickColor: '#ff0000', downWickColor: '#00ff00', noChangeWickColor: '#0000ff'
+          },
+          priceMark: {
+            show: false,
+            high: { show: false, color: '#888888' },
+            low: { show: false, color: '#888888' },
+            last: {
+              show: false,
+              upColor: '#888888', downColor: '#888888', noChangeColor: '#888888',
+              line: { show: false }, text: { show: false }
+            }
+          }
+        },
+        indicator: {
+          lastValueMark: { show: false },
+          lines: [
+            { color: '#888888' }, { color: '#888888' }, { color: '#888888' },
+            { color: '#888888' }, { color: '#888888' }
+          ]
+        }
+      })
+    }
+
+    const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 90))
+    const mainAxis = () => ({ paneId: 'candle_pane', axisId: 'candle_pane_y_axis' })
+
+    const state = () => {
+      const styles = pro.getStyles()
+      const bar = styles.candle?.bar
+      const isObject = typeof bar === 'object' && bar !== null
+      return {
+        type: pro.getChartType(),
+        coreType: styles.candle?.type,
+        compareRule: isObject ? bar.compareRule : 'callback',
+        upColor: isObject ? bar.upColor : null,
+        downColor: isObject ? bar.downColor : null
+      }
+    }
+
+    // Count only exact pure red/green/blue pixels on the tallest (main) canvas.
+    // A solid body fills a wide horizontal run on many rows; a hollow body
+    // only has its top/bottom border rows. Bins split the colored x-range into
+    // one segment per bar so two hollow bars can be compared by color.
+    const colorMetrics = () => {
+      const canvases = [...document.querySelectorAll('#chart canvas')].filter(c => c.width > 0 && c.height > 0)
+      if (canvases.length === 0) return { red: 0, green: 0, blue: 0, total: 0, longRows: 0, bins: [], canvas: 'none' }
+      const maxH = canvases.reduce((m, c) => Math.max(m, c.height), 0)
+      const canvas = canvases.find(c => c.height === maxH)
+      const ctx = canvas.getContext('2d')
+      const w = canvas.width, h = canvas.height
+      const { data: pixels } = ctx.getImageData(0, 0, w, h)
+      const kindAt = (x, y) => {
+        const i = (y * w + x) * 4
+        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2], a = pixels[i + 3]
+        if (a < 100) return null
+        if (r > 245 && g < 10 && b < 10) return 'red'
+        if (g > 245 && r < 10 && b < 10) return 'green'
+        if (b > 245 && r < 10 && g < 10) return 'blue'
+        return null
+      }
+      let red = 0, green = 0, blue = 0, minX = w, maxX = -1
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const k = kindAt(x, y)
+          if (k === null) continue
+          if (k === 'red') red++
+          else if (k === 'green') green++
+          else blue++
+          if (x < minX) minX = x
+          if (x > maxX) maxX = x
+        }
+      }
+      let longRows = 0, wideRows = 0
+      for (let y = 0; y < h; y++) {
+        let run = 0, maxRun = 0
+        for (let x = 0; x < w; x++) {
+          if (kindAt(x, y) !== null) { run++; if (run > maxRun) maxRun = run } else run = 0
+        }
+        if (maxRun >= 8) longRows++
+        if (maxRun >= 5) wideRows++
+      }
+      const bins = Array.from({ length: data.length }, () => ({ red: 0, green: 0, blue: 0 }))
+      if (maxX >= minX) {
+        const span = (maxX - minX + 1) / data.length
+        for (let y = 0; y < h; y++) {
+          for (let x = minX; x <= maxX; x++) {
+            const k = kindAt(x, y)
+            if (k === null) continue
+            const index = Math.min(data.length - 1, Math.max(0, Math.floor((x - minX) / span)))
+            bins[index][k]++
+          }
+        }
+      }
+      return { red, green, blue, total: red + green + blue, longRows, wideRows, minX, maxX, bins, canvas: `${w}x${h}` }
+    }
+
+    const setType = async (type) => {
+      pro.setChartType(type)
+      await settle()
+      return { ...state(), metrics: colorMetrics() }
+    }
+    const setStylesDirect = async (patch) => {
+      pro.setStyles(patch)
+      await settle()
+      return { ...state(), metrics: colorMetrics() }
+    }
+    // Classify every bar from its own pixel cluster. Contiguous colored
+    // columns form one bar; a filled body produces a wide horizontal run on
+    // its interior rows while a hollow body only shows its border/wick
+    // columns, so `maxRun` separates the two without reading bar geometry.
+    const barPixels = () => {
+      const canvases = [...document.querySelectorAll('#chart canvas')].filter(c => c.width > 0 && c.height > 0)
+      if (canvases.length === 0) return []
+      const maxH = canvases.reduce((m, c) => Math.max(m, c.height), 0)
+      const canvas = canvases.find(c => c.height === maxH)
+      const ctx = canvas.getContext('2d')
+      const w = canvas.width, h = canvas.height
+      const { data: pixels } = ctx.getImageData(0, 0, w, h)
+      const kindAt = (x, y) => {
+        const i = (y * w + x) * 4
+        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2], a = pixels[i + 3]
+        if (a < 100) return null
+        if (r > 245 && g < 10 && b < 10) return 'red'
+        if (g > 245 && r < 10 && b < 10) return 'green'
+        if (b > 245 && r < 10 && g < 10) return 'blue'
+        return null
+      }
+      const clusters = []
+      let cur = null
+      for (let x = 0; x < w; x++) {
+        let red = 0, green = 0, blue = 0, yMin = -1, yMax = -1
+        for (let y = 0; y < h; y++) {
+          const k = kindAt(x, y)
+          if (k === null) continue
+          if (k === 'red') red++
+          else if (k === 'green') green++
+          else blue++
+          if (yMin < 0) yMin = y
+          yMax = y
+        }
+        const count = red + green + blue
+        if (count === 0) { cur = null; continue }
+        if (cur === null) {
+          cur = { x1: x, x2: x, red: 0, green: 0, blue: 0, yMin, yMax }
+          clusters.push(cur)
+        }
+        cur.x2 = x
+        cur.red += red
+        cur.green += green
+        cur.blue += blue
+        if (yMin < cur.yMin) cur.yMin = yMin
+        if (yMax > cur.yMax) cur.yMax = yMax
+      }
+      return clusters.map(cluster => {
+        const width = cluster.x2 - cluster.x1 + 1
+        // Median horizontal run per row separates the two shapes: a filled
+        // body is a wide run on most rows, while a hollow body only has its
+        // 1px border and wick columns (and the borders only on two rows).
+        const rowRuns = []
+        for (let y = cluster.yMin; y <= cluster.yMax; y++) {
+          let run = 0, rowMax = 0
+          for (let x = cluster.x1; x <= cluster.x2; x++) {
+            if (kindAt(x, y) !== null) { run++; if (run > rowMax) rowMax = run } else { run = 0 }
+          }
+          rowRuns.push(rowMax)
+        }
+        rowRuns.sort((a, b) => a - b)
+        const medianRun = rowRuns.length === 0 ? 0 : rowRuns[Math.floor(rowRuns.length / 2)]
+        const height = cluster.yMax - cluster.yMin + 1
+        return {
+          x1: cluster.x1, x2: cluster.x2, width, height,
+          medianRun,
+          filled: medianRun >= Math.max(4, width * 0.7),
+          red: cluster.red, green: cluster.green, blue: cluster.blue
+        }
+      })
+    }
+    const setIndexed = async () => {
+      const accepted = pro.setAxisPriceScale(mainAxis(), { mode: 'indexed' })
+      await settle()
+      const axis = pro.getPriceScales().find(scale => scale.paneId === 'candle_pane' && scale.axisId === 'candle_pane_y_axis')
+      return { accepted, mode: pro.getPriceScale().mode, axisName: axis?.name, ...state(), metrics: colorMetrics() }
+    }
+    const rebuild = async () => {
+      const workspace = pro.exportWorkspace()
+      pro.destroy()
+      pro = create()
+      const imported = pro.importWorkspace(workspace)
+      await settle()
+      return {
+        imported,
+        ...state(),
+        workspaceType: workspace.styles.candle?.type,
+        workspaceCompareRule: workspace.styles.candle?.bar?.compareRule,
+        hasPresetString: JSON.stringify(workspace).includes('hollow_candles'),
+        indicators: pro.exportIndicatorTemplates().map(item => item.name),
+        drawings: pro.getDrawingObjects().length,
+        metrics: colorMetrics()
+      }
+    }
+    const screenshot = async () => {
+      const button = document.querySelector('button[aria-label="Screenshot"]')
+      button?.click()
+      await settle()
+      const image = document.querySelector('img[src^="data:image/jpeg"]')
+      return { clicked: !!button, exported: image?.getAttribute('src')?.startsWith('data:image/jpeg;base64,') ?? false }
+    }
+
+    await styleFixture()
+    await settle()
+    await settle()
+    window.v154 = {
+      pro: () => pro,
+      data: () => data,
+      settle,
+      state,
+      colorMetrics,
+      setType,
+      setStylesDirect,
+      bars: barPixels,
+      setIndexed,
+      rebuild,
+      screenshot,
+      canvasSize: () => [...document.querySelectorAll('#chart canvas')].map(canvas => `${canvas.width}x${canvas.height}`),
+      workspace: () => pro.exportWorkspace(),
+      applyWorkspace: (ws) => pro.importWorkspace(ws),
+      drawings: () => pro.getDrawingObjects().length,
+      indicators: () => pro.exportIndicatorTemplates().map(item => item.name),
+      resize: () => window.dispatchEvent(new Event('resize'))
+    }
+    performance.mark('v154-ready')
+    document.body.dataset.ready = 'true'
+  </script>
+</body>
+</html>

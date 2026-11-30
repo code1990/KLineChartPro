@@ -31,7 +31,9 @@ export function getOptions (locale: string) {
         { key: 'line_with_markers', text: i18n('line_with_markers', locale) },
         { key: 'step_line', text: i18n('step_line', locale) },
         { key: 'baseline', text: i18n('baseline', locale) },
-        { key: 'column', text: i18n('column', locale) }
+        { key: 'column', text: i18n('column', locale) },
+        // Pro preset: maps to candle_up_stroke + bar.compareRule=previous_close
+        { key: 'hollow_candles', text: i18n('hollow_candles', locale) }
       ]
     },
     {

@@ -138,7 +138,9 @@ if (drawing) {
 () => ChartType
 ```
 
-切换或读取主图类型：`candlestick`、`bar`、`area`、`line`、`line_with_markers`、`step_line`、`baseline`、`column`。`line_with_markers` 在折线的每个可见有效点绘制实心圆 marker，marker 复用 `candle.area.point.color` 与受 bar 间距裁剪的 `candle.area.point.radius`，不启用末价波纹。`step_line` 按阶梯路径绘制：价格从上一根到当前 bar 的时间点保持前值（水平段），并在当前 bar 时间点跳变到当前值（垂直段）；它忽略 `candle.area.smooth`，不填充面积、不绘制每点 marker，沿用普通 `line` 的末价 point/ripple。两种类型只改变核心渲染样式，不转换 OHLC 数据；Workspace 通过核心 `styles.candle.type` 自动恢复。
+切换或读取主图类型：`candlestick`、`bar`、`area`、`line`、`line_with_markers`、`step_line`、`baseline`、`column`、`hollow_candles`。`line_with_markers` 在折线的每个可见有效点绘制实心圆 marker，marker 复用 `candle.area.point.color` 与受 bar 间距裁剪的 `candle.area.point.radius`，不启用末价波纹。`step_line` 按阶梯路径绘制：价格从上一根到当前 bar 的时间点保持前值（水平段），并在当前 bar 时间点跳变到当前值（垂直段）；它忽略 `candle.area.smooth`，不填充面积、不绘制每点 marker，沿用普通 `line` 的末价 point/ripple。两种类型只改变核心渲染样式，不转换 OHLC 数据；Workspace 通过核心 `styles.candle.type` 自动恢复。
+
+`hollow_candles` 是 Pro 的命名预设，不是新的核心 `CandleType`：调用时一次性写入 `styles.candle.type = 'candle_up_stroke'` 与 `styles.candle.bar.compareRule = 'previous_close'` 两个字段。上涨（`close > open`）实体空心，收平或下跌实体实心；颜色由本根 `close` 相对前一根 `close` 的涨、跌、平决定，首根没有前收价时沿用核心自身的 `close` 回退为无变化色。两个字段必须同时生效才会被识别：直接通过 `setStyles()` 或设置面板修改其中任一字段后，`getChartType()` 从完整的 `getStyles()` 结果重新判定并回退，不会对半预设或普通 `candle_up_stroke` 宣称该类型；切出预设时同时恢复默认比较规则，避免把前收比较规则残留到普通蜡烛类型。Workspace 不新增字段，导出的是完整核心 `styles`，导入后同样从完整 styles 判定预设。该预设只组合已有核心样式，不改动 OHLC、时间轴、价格轴、tooltip、crosshair、指标、绘图、导出或核心包产物。
 
 ### setPriceScale(options) / getPriceScale()
 ```typescript

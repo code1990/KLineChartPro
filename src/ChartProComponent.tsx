@@ -15,7 +15,7 @@
 import { createSignal, createEffect, onMount, Show, onCleanup, startTransition, Component } from 'solid-js'
 
 import {
-  init, dispose, utils, type Nullable, type Chart, type OverlayMode, type Styles,
+  init, dispose, utils, type Nullable, type Chart, type OverlayMode, type Styles, type DeepPartial,
   registerIndicator, type Crosshair, type DataLoader, type Indicator, type IndicatorTemplate as CoreIndicatorTemplate, type KLineData, type LegendToggleActionPayload, type OverlayCreate, type OverlayEvent
 } from 'klinecharts'
 
@@ -40,7 +40,7 @@ import { createWorkspaceOverlay, filterManagedWorkspaceOverlays, getManagedAnnot
 import { createComparisonSeries, createComparisonValues, MAX_COMPARISON_SERIES, type ComparisonSeries, type ComparisonSeriesOptions, type ComparisonValue } from './comparison-series'
 import { getComparisonTickerByLegendId, mergeComparisonLegendData, stripComparisonLegendData } from './financial-legend'
 import { createVisibleTimeRange, getBarCountdown, isDateRange, type DateRange, type VisibleTimeRange } from './time-navigation'
-import { fromCoreChartType, toCoreChartType, type ChartType } from './chart-type'
+import { DEFAULT_CANDLE_COMPARE_RULE, completePresetExitPatch, normalizeCoreCandleType, resolveChartType, toCoreStylePatch, type ChartType } from './chart-type'
 import { createAxisPriceScale, createPriceScale, type AxisPriceScale, type PriceScaleOptions } from './price-scale'
 import { createChartEvents, type ChartEvent, type ChartEventClickCallback } from './chart-event'
 import { createAlertRules, createReplayConfig, createReplayData, getAlertEvents, getReplayCursor, type AlertEvent, type AlertRule, type ReplayConfig, type ReplayState } from './replay-alert'
@@ -623,9 +623,27 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     }
   }
 
+  // The complete core styles are the single source of truth for the public
+  // ChartType. A preset is only reported when both of its fields were really
+  // accepted by core, so a half-preset or a direct setStyles() call can never
+  // leave getChartType() claiming a state the chart does not show.
+  const syncChartTypeFromCore = (): void => {
+    if (widget === null) return
+    const resolved = resolveChartType(widget.getStyles())
+    if (resolved !== chartType()) setChartType(resolved)
+  }
+
+  // The core default (`current_open`) is a fixed contract value. Reading it
+  // back from widgetDefaultStyles() is unsafe because that signal is refreshed
+  // from the *current* styles and can already contain the preset's rule.
+  const applyStylePatch = (patch: DeepPartial<Styles>): void => {
+    widget?.setStyles(completePresetExitPatch(chartType(), patch, DEFAULT_CANDLE_COMPARE_RULE))
+    syncChartTypeFromCore()
+  }
+
   const updateChartType = (value: ChartType): void => {
-    setChartType(value)
-    widget?.setStyles({ candle: { type: toCoreChartType(value) as never } })
+    widget?.setStyles(completePresetExitPatch(chartType(), toCoreStylePatch(value), DEFAULT_CANDLE_COMPARE_RULE))
+    syncChartTypeFromCore()
   }
 
   const updatePriceScale = (options: Partial<PriceScaleOptions>): void => {
@@ -699,6 +717,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const exportWorkspace = (): Workspace => {
     const chartStyles = (widget?.getStyles() ?? {}) as Styles
+    // The exported candle styles are the complete core styles, including
+    // `candle.bar.compareRule`. The preset is recovered from those two fields
+    // on import, so no dedicated workspace field is needed.
     const state = replayState()
     const replay = state.config === null ? undefined : { ...state.config, ...(state.cursor === null || replayData === null ? {} : { cursor: replayData[state.cursor]?.timestamp }) }
     const option = { ...((widget as unknown as CoreOptionApi | null)?.getOption() ?? {}) }
@@ -719,7 +740,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       })
       .filter((overlay): overlay is WorkspaceOverlay => overlay !== null)
     const indicators = widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? []
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: toCoreChartType(chartType()) as never } }, cssVariables: { ...cssVariables() }, indicators, overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: normalizeCoreCandleType(chartStyles.candle.type) } }, cssVariables: { ...cssVariables() }, indicators, overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
@@ -730,7 +751,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       const comparison = createComparisonSeries(value)
       return comparison === null || comparison.symbol.ticker === workspace.symbol.ticker ? [] : [comparison]
     }).filter((comparison, index, values) => index === values.findIndex(item => item.symbol.ticker === comparison.symbol.ticker)).slice(0, MAX_COMPARISON_SERIES)
-    clearComparisons(); stopReplay(); setAlertRules(createAlertRules(workspace.alerts)); const replay = createReplayConfig(workspace.replay); if (replay !== null) setReplayState({ status: 'paused', config: replay, cursor: null }); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) }); setStyles(workspace.styles); updateChartType(fromCoreChartType(workspace.styles.candle?.type)); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
+    clearComparisons(); stopReplay(); setAlertRules(createAlertRules(workspace.alerts)); const replay = createReplayConfig(workspace.replay); if (replay !== null) setReplayState({ status: 'paused', config: replay, cursor: null }); updateTheme(workspace.theme); setLocale(workspace.locale); setTimezone({ key: workspace.timezone, text: translateTimezone(workspace.timezone, workspace.locale) })
+    // Apply the complete workspace styles unchanged (including a possibly
+    // custom compareRule), only normalizing an unknown candle.type. The preset
+    // is then recovered by reading the full core styles, never from a single
+    // field or from a Pro-only state flag.
+    const restoredStyles = { ...workspace.styles, candle: { ...workspace.styles.candle, type: normalizeCoreCandleType(workspace.styles.candle?.type) } }
+    setStyles(restoredStyles); widget?.setStyles(restoredStyles); syncChartTypeFromCore(); updateChartEvents(workspace.chartEvents ?? []); updateCssVariables(workspace.cssVariables); updateSymbol(workspace.symbol); updatePeriod(workspace.period)
     const optionApi = widget as unknown as CoreOptionApi
     const workspaceOption = { ...rawOption }
     const annotationOption = workspaceOption.annotation
@@ -799,7 +826,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getOption: (): ChartOption => (widget as unknown as CoreOptionApi | null)?.getOption() ?? {},
     setTheme: updateTheme,
     getTheme: () => theme(),
-    setStyles,
+    // A direct host setStyles() call may change candle.type or the compare
+    // rule, so the public ChartType must be re-resolved from the full styles.
+    setStyles: (value: DeepPartial<Styles>) => {
+      setStyles(value)
+      widget?.setStyles(completePresetExitPatch(chartType(), value, DEFAULT_CANDLE_COMPARE_RULE))
+      syncChartTypeFromCore()
+    },
     getStyles: () => widget!.getStyles(),
     setCssVariables: updateCssVariables,
     getCssVariables: () => ({ ...cssVariables() }),
@@ -1277,14 +1310,11 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       <Show when={settingModalVisible()}>
         <SettingModal
           locale={props.locale}
+          chartType={chartType()}
           currentStyles={utils.clone(widget!.getStyles())}
           priceScales={getPriceScales()}
           onClose={() => { setSettingModalVisible(false) }}
-          onChange={style => {
-            widget?.setStyles(style)
-            const coreType = style.candle?.type
-            if (typeof coreType === 'string') setChartType(fromCoreChartType(coreType))
-          }}
+          onChange={style => { applyStylePatch(style) }}
           onPriceScaleChange={updateAxisPriceScale}
           seriesTargets={seriesStyleTargets()}
           getSeriesStyle={getSeriesStyleFor}
@@ -1299,7 +1329,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
                 lodashSet(style, key, utils.formatValue(widgetDefaultStyles(), key))
               }
             })
-            widget?.setStyles(style)
+            applyStylePatch(style as DeepPartial<Styles>)
           }}
         />
       </Show>

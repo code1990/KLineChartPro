@@ -1,6 +1,17 @@
-export type ChartType = 'candlestick' | 'bar' | 'area' | 'line' | 'line_with_markers' | 'step_line' | 'baseline' | 'column'
+import type { DeepPartial, Styles } from 'klinecharts'
 
-const CORE_CHART_TYPES: Record<ChartType, string> = {
+export type ChartType = 'candlestick' | 'bar' | 'area' | 'line' | 'line_with_markers' | 'step_line' | 'baseline' | 'column' | 'hollow_candles'
+
+export type CoreCandleType = Styles['candle']['type']
+export type CandleCompareRule = 'current_open' | 'previous_close'
+
+/** Core style fields that make up the `hollow_candles` Pro preset. */
+export const HOLLOW_CANDLES_PRESET_KEY = 'hollow_candles'
+export const HOLLOW_CANDLES_CORE_TYPE: CoreCandleType = 'candle_up_stroke'
+export const HOLLOW_CANDLES_COMPARE_RULE: CandleCompareRule = 'previous_close'
+export const DEFAULT_CANDLE_COMPARE_RULE: CandleCompareRule = 'current_open'
+
+const CORE_CHART_TYPES: Record<ChartType, CoreCandleType> = {
   candlestick: 'candle_solid',
   bar: 'ohlc',
   area: 'area',
@@ -8,15 +19,94 @@ const CORE_CHART_TYPES: Record<ChartType, string> = {
   line_with_markers: 'line_with_markers',
   step_line: 'step_line',
   baseline: 'baseline',
-  column: 'column'
+  column: 'column',
+  hollow_candles: HOLLOW_CANDLES_CORE_TYPE
 }
 
-export function toCoreChartType (type: ChartType): string {
+const CORE_CANDLE_TYPES = new Set<CoreCandleType>([
+  'candle_solid', 'candle_stroke', 'candle_up_stroke', 'candle_down_stroke',
+  'ohlc', 'area', 'line', 'line_with_markers', 'step_line', 'baseline', 'column'
+])
+
+export function toCoreChartType (type: ChartType): CoreCandleType {
   return CORE_CHART_TYPES[type]
+}
+
+/** Preserve every valid core type in Workspace; only unknown input is downgraded. */
+export function normalizeCoreCandleType (type: unknown): CoreCandleType {
+  return typeof type === 'string' && CORE_CANDLE_TYPES.has(type as CoreCandleType)
+    ? type as CoreCandleType
+    : 'candle_solid'
+}
+
+/** A complete, JSON-serializable core style patch for a public chart type. */
+export interface CoreCandleStylePatch {
+  candle: {
+    type: CoreCandleType
+    bar?: { compareRule: CandleCompareRule }
+  }
+}
+
+/**
+ * The complete core style patch that establishes a public chart type.
+ * `hollow_candles` is a named preset of two core fields and must never be
+ * written as a single field, otherwise it leaves a visual half-preset.
+ */
+export function toCoreStylePatch (type: ChartType): CoreCandleStylePatch {
+  if (type === HOLLOW_CANDLES_PRESET_KEY) {
+    return { candle: { type: HOLLOW_CANDLES_CORE_TYPE, bar: { compareRule: HOLLOW_CANDLES_COMPARE_RULE } } }
+  }
+  return { candle: { type: CORE_CHART_TYPES[type] } }
+}
+
+export function isHollowCandlesPresetKey (value: unknown): boolean {
+  return value === HOLLOW_CANDLES_PRESET_KEY
 }
 
 export function fromCoreChartType (type: unknown): ChartType {
   if (type === 'ohlc') return 'bar'
   if (type === 'area' || type === 'line' || type === 'line_with_markers' || type === 'step_line' || type === 'baseline' || type === 'column') return type
   return 'candlestick'
+}
+
+/**
+ * Resolve a Pro chart type from the *complete* core styles returned by
+ * `chart.getStyles()`. `hollow_candles` is reported only when both the core
+ * candle type and the comparison rule match; any half-preset, plain
+ * `candle_up_stroke`, unknown value or non-object input falls back through
+ * `fromCoreChartType()` instead of being misreported as the preset.
+ */
+export function resolveChartType (styles: unknown): ChartType {
+  const candle = (styles as { candle?: unknown } | null | undefined)?.candle
+  if (typeof candle !== 'object' || candle === null) return 'candlestick'
+  const record = candle as { type?: unknown, bar?: unknown }
+  const bar = record.bar
+  const compareRule = typeof bar === 'object' && bar !== null ? (bar as { compareRule?: unknown }).compareRule : undefined
+  if (record.type === HOLLOW_CANDLES_CORE_TYPE && compareRule === HOLLOW_CANDLES_COMPARE_RULE) return HOLLOW_CANDLES_PRESET_KEY
+  return fromCoreChartType(record.type)
+}
+
+/**
+ * Complete a patch that leaves the `hollow_candles` preset. Writing only
+ * `candle.type` would keep `previous_close` on an ordinary candle type, which
+ * is the half-preset this slice forbids, so the default compare rule is
+ * restored in the same patch. A host-provided compareRule or a color callback
+ * is never overwritten.
+ */
+export function completePresetExitPatch (
+  currentType: ChartType,
+  patch: DeepPartial<Styles>,
+  defaultCompareRule: CandleCompareRule = DEFAULT_CANDLE_COMPARE_RULE
+): DeepPartial<Styles> {
+  if (currentType !== HOLLOW_CANDLES_PRESET_KEY) return patch
+  const candle = patch.candle
+  if (candle === undefined || candle.type === undefined || candle.type === HOLLOW_CANDLES_CORE_TYPE) return patch
+  const bar = candle.bar
+  if (typeof bar === 'function') return patch
+  const record = (bar ?? {}) as { compareRule?: unknown }
+  if (record.compareRule !== undefined) return patch
+  return {
+    ...patch,
+    candle: { ...candle, bar: { ...record, compareRule: defaultCompareRule } }
+  } as DeepPartial<Styles>
 }
