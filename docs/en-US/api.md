@@ -18,6 +18,7 @@ new KLineChartPro(
     mainIndicators?: string[];
     subIndicators?: string[];
     datafeed: Datafeed;
+    pineLikeScripts?: PineLikeScriptDeclaration[];
   }
 ) => KLineChartPro
 ```
@@ -34,6 +35,7 @@ new KLineChartPro(
 + `timezone` Timezone
 + `mainIndicators` Main indicators
 + `subIndicators` Sub indicators
++ `pineLikeScripts` Restricted version-1 indicator script declarations supplied by the host; validated as a whole, so an invalid entry makes the constructor throw. See `setPineLikeScripts`.
 + `datafeed` Market data source. Pro calls `unsubscribe()` before a `symbol`/`period` switch, a public operation that triggers an internal data reset, or `destroy()`; any bar the source still pushes through the old callback afterwards (including a late first push) is ignored — it is neither written to the current chart nor used to evaluate alerts, so no extra cancellation token is needed.
 + `exportIndicatorTemplates()` Exports templates for the indicators currently on the chart. A template contains only the name, calculation parameters, visibility, and main/sub-pane placement, so it can be JSON serialized.
 + `applyIndicatorTemplate(template)` Applies a template to an existing indicator with the same name and placement on the current chart. It returns `true` on success and `false` if the template is invalid or the indicator does not exist.
@@ -164,6 +166,31 @@ Sets or reads the main price scale. `mode` supports `normal`, `percentage`, `log
 ```
 
 Reads or changes a Y axis that actually exists in core. `AxisPriceScale` contains stable `paneId`, `axisId`, and the same mode/inverted/locked fields. A missing target returns `false` and changes no other axis. Workspace persists these axis states; older workspaces still restore only the main price scale.
+
+### setPineLikeScripts(declarations) / getPineLikeScripts() / getPineLikeScriptStatuses()
+```typescript
+(declarations: PineLikeScriptDeclaration[]) => boolean
+() => PineLikeScriptDeclaration[]
+() => PineLikeScriptStatus[]
+```
+
+Declares restricted version-1 indicator scripts supplied by the host. `PineLikeScriptDeclaration` is plain JSON — `{ id, languageVersion: 1, source, visible }`. It is neither a Pine Script compatibility layer nor a script editor: `source` only accepts three fixed statements (`indicator("title"[, overlay = <boolean>])`, `<constant> = <positive integer>`, `plot(sma|ema|rsi(close, <constant>))`), with no variables, expressions, conditions, loops, historical indexing, multiple outputs or sub-panes.
+
+- Limits: at most 8 scripts; `id` is 1–64 characters from `A-Z a-z 0-9 _ -` and must be unique; `source` is at most 8 KiB of UTF-8; `languageVersion` only accepts `1`.
+- Atomic replacement: there is no per-item append. `setPineLikeScripts` validates the whole list first, then replaces every script and returns `true`; if any script is invalid it returns `false` and leaves the chart, the worker and the statuses untouched.
+- Registration key: the internal name is built from a fixed prefix, the language version, the `id` and a content fingerprint of `source`; the legend shows `Pine: <title>`. Changing the source of an `id` produces a new key, so an old line is never reused by a new script.
+- Execution: each chart instance owns one module worker. The main thread only validates, freezes the AST and reads `close`; the worker re-validates and runs the built-in `sma`/`ema`/`rsi`. Nothing is `eval`ed and nothing falls back to the main thread. One calculation covers at most 50,000 bars; an oversized chart, an unavailable worker, a malformed message, a runtime error or a 2 second deadline all produce one empty point per bar plus a status.
+- Script indicators are not user indicators: they have no Pro tooltip buttons, never appear in `exportIndicatorTemplates()` or in the Workspace `indicators` list, and do not accept style edits; their lifetime is decided by the declarations alone.
+- `getPineLikeScriptStatuses()` returns serializable statuses `{ id, state: 'ready' | 'loading' | 'error', code?, line?, column? }` and never exposes a worker, a promise, an AST, a bar or a stack. A failure during execution only turns that script into `error` with an empty line; other scripts and ordinary indicators keep working.
+
+```ts
+chart.setPineLikeScripts([
+  { id: 'fast', languageVersion: 1, source: 'indicator("EMA 9", overlay = true)\nlength = 9\nplot(ema(close, length))\n', visible: true }
+])
+chart.getPineLikeScriptStatuses() // [{ id: 'fast', state: 'ready' }]
+```
+
+Workspace stores the declarations (including the source text) in the `pineLikeScripts` field. The source is user-exported configuration data; Pro never writes it to logs, events or screenshots. An import validates the field as a whole first and returns `false` before removing indicators/overlays or stopping a replay when any script is invalid. An older workspace without the field is treated as declaring no scripts, exactly like `alerts` and the other optional fields.
 
 ### setChartEvents(events) / getChartEvents() / onChartEventClick(callback)
 ```typescript

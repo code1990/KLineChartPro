@@ -28,6 +28,8 @@ import type { ChartType } from './chart-type'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-alert'
+import { compilePineLikeDeclarations, type PineLikeScriptDeclaration } from './script/declaration'
+import type { PineLikeScriptStatus } from './script/runtime'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -46,6 +48,15 @@ export default class KLineChartPro implements ChartPro {
       }
     } else {
       this._container = options.container as HTMLElement
+    }
+    if (options.pineLikeScripts !== undefined) {
+      // Atomic rejection: an invalid list must not produce a chart that draws a
+      // subset of the requested scripts, so the constructor fails before the
+      // component is mounted.
+      const compiled = compilePineLikeDeclarations(options.pineLikeScripts)
+      if (!compiled.ok) {
+        throw new Error(`Invalid pineLikeScripts: ${compiled.error.message}`)
+      }
     }
     this._container.classList.add('klinecharts-pro')
     this._container.setAttribute('data-theme', options.theme ?? 'light')
@@ -83,7 +94,8 @@ export default class KLineChartPro implements ChartPro {
           timezone={options.timezone ?? 'Asia/Shanghai'}
           mainIndicators={options.mainIndicators ?? ['MA']}
           subIndicators={options.subIndicators ?? ['VOL']}
-          datafeed={options.datafeed}/>
+          datafeed={options.datafeed}
+          pineLikeScripts={options.pineLikeScripts ?? []}/>
       ),
       this._container
     )
@@ -297,6 +309,18 @@ export default class KLineChartPro implements ChartPro {
 
   setAxisPriceScale (target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>): boolean {
     return this._chartApi!.setAxisPriceScale(target, options)
+  }
+
+  setPineLikeScripts (declarations: PineLikeScriptDeclaration[]): boolean {
+    return this._chartApi!.setPineLikeScripts(declarations)
+  }
+
+  getPineLikeScripts (): PineLikeScriptDeclaration[] {
+    return this._chartApi!.getPineLikeScripts()
+  }
+
+  getPineLikeScriptStatuses (): PineLikeScriptStatus[] {
+    return this._chartApi!.getPineLikeScriptStatuses()
   }
 
   setChartEvents (events: ChartEvent[]): void {

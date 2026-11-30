@@ -18,6 +18,7 @@ new KLineChartPro(
     mainIndicators?: string[];
     subIndicators?: string[];
     datafeed: Datafeed;
+    pineLikeScripts?: PineLikeScriptDeclaration[];
   }
 ) => KLineChartPro
 ```
@@ -34,6 +35,7 @@ new KLineChartPro(
 + `timezone` 时区
 + `mainIndicators` 主图指标
 + `subIndicators` 副图指标
++ `pineLikeScripts` 宿主导入的受限 v1 指标脚本声明；整体校验，任一脚本非法时构造函数抛错。详见 `setPineLikeScripts`。
 + `datafeed` 行情数据源。切换 `symbol`/`period`、触发内部数据重置的公开操作或 `destroy()` 时 Pro 会先调用 `unsubscribe()`；此后数据源再通过旧回调推送的 bar（包括迟到的一次）会被忽略，既不写入当前图表也不评估告警，因此无需额外的取消令牌。
 + `exportIndicatorTemplates()` 导出当前已存在指标的模板列表。模板仅包含名称、计算参数、可见状态和主图/副图位置，可直接 JSON 序列化。
 + `applyIndicatorTemplate(template)` 将模板应用到当前图表中同名、同位置的已存在指标；成功返回 `true`，指标不存在或模板无效时返回 `false`。
@@ -164,6 +166,31 @@ if (drawing) {
 ```
 
 读取或设置核心实际存在的指定 Y 轴。`AxisPriceScale` 包含稳定的 `paneId`、`axisId` 和同一组 mode/inverted/locked 字段；不存在的目标返回 `false` 且不会修改其他轴。Workspace 会保存这些轴状态；旧 Workspace 仍只恢复主图价格轴。
+
+### setPineLikeScripts(declarations) / getPineLikeScripts() / getPineLikeScriptStatuses()
+```typescript
+(declarations: PineLikeScriptDeclaration[]) => boolean
+() => PineLikeScriptDeclaration[]
+() => PineLikeScriptStatus[]
+```
+
+声明宿主提供的受限 v1 指标脚本。`PineLikeScriptDeclaration` 是纯 JSON 的 `{ id, languageVersion: 1, source, visible }`。它不是 Pine Script 兼容层，也不是脚本编辑器：`source` 只接受固定三段式（`indicator("标题"[, overlay = <boolean>])`、`<常量> = <正整数>`、`plot(sma|ema|rsi(close, <常量>))`），没有变量、表达式、条件、循环、历史索引、多输出或副图。
+
+- 限制：最多 8 条；`id` 为 1–64 位 `A-Z a-z 0-9 _ -` 且不可重复；`source` 不超过 8 KiB（UTF-8 字节）；`languageVersion` 只接受 `1`。
+- 原子替换：没有单项追加 API。`setPineLikeScripts` 先整体校验，成功才替换全部脚本并返回 `true`；任一脚本非法时返回 `false`，图表、Worker 和状态都不变。
+- 注册键：内部注册名由固定前缀、语言版本、`id` 和 `source` 的内容指纹组成，图例显示 `Pine: <标题>`。同一 `id` 换源码会得到新的注册键，旧线不会被新脚本复用。
+- 执行：每个图表实例独占一个 module Worker。主线程只做校验、冻结 AST 和取 `close`，Worker 重新校验后执行内置 `sma`/`ema`/`rsi`；不 `eval`、不回退主线程。单次计算上限 50,000 根 bar，超出、Worker 不可用、消息非法、运行错误或超过 2 秒都会返回与 bar 等长的空点并记录状态。
+- 脚本指标不是用户指标：没有 Pro 提示栏按钮，不进入 `exportIndicatorTemplates()` 或 Workspace 的 `indicators`，也不支持样式编辑；它们完全由声明决定生命周期。
+- `getPineLikeScriptStatuses()` 返回可序列化状态 `{ id, state: 'ready' | 'loading' | 'error', code?, line?, column? }`，不暴露 Worker、Promise、AST、bar 或堆栈。执行期失败只让对应脚本变成 `error` 与空线，其它脚本和普通指标继续工作。
+
+```ts
+chart.setPineLikeScripts([
+  { id: 'fast', languageVersion: 1, source: 'indicator("EMA 9", overlay = true)\nlength = 9\nplot(ema(close, length))\n', visible: true }
+])
+chart.getPineLikeScriptStatuses() // [{ id: 'fast', state: 'ready' }]
+```
+
+Workspace 通过 `pineLikeScripts` 字段保存这些声明（含源文本）。源文本属于用户主动导出的配置数据，Pro 不会把它写进日志、事件或截图。导入时先整体校验该字段，任一脚本非法即在删除指标/覆盖物或停止回放之前返回 `false`；旧 Workspace 没有该字段时按“没有脚本”处理，与 `alerts` 等字段一致。
 
 ### setChartEvents(events) / getChartEvents() / onChartEventClick(callback)
 ```typescript

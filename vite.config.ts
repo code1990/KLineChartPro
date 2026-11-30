@@ -1,10 +1,51 @@
 /// <reference types="vite/client" />
 
-import { defineConfig } from 'vite'
+import { fileURLToPath } from 'node:url'
+
+import { build } from 'esbuild'
+import { defineConfig, type Plugin } from 'vite'
 import solidPlugin from 'vite-plugin-solid'
 
+const PINE_LIKE_WORKER_ID = 'virtual:pine-like-worker-source'
+const PINE_LIKE_WORKER_RESOLVED = `\0${PINE_LIKE_WORKER_ID}`
+
+/**
+ * Inlines the Pine-like worker as a string.
+ *
+ * The worker must not be a separate asset: the library ships ESM and UMD, and
+ * only a Blob URL behaves the same in both. Bundling `src/script/worker.ts`
+ * here (rather than keeping a hand-written copy) guarantees the worker runs the
+ * same evaluator as the main thread and fails the build if it stops compiling.
+ */
+function pineLikeWorkerSource (): Plugin {
+  return {
+    name: 'pine-like-worker-source',
+    resolveId (id) {
+      if (id === PINE_LIKE_WORKER_ID) return PINE_LIKE_WORKER_RESOLVED
+      return null
+    },
+    async load (id) {
+      if (id !== PINE_LIKE_WORKER_RESOLVED) return null
+      const result = await build({
+        entryPoints: [fileURLToPath(new URL('./src/script/worker.ts', import.meta.url))],
+        bundle: true,
+        write: false,
+        format: 'esm',
+        target: 'es2020',
+        minify: true,
+        legalComments: 'none'
+      })
+      const source = result.outputFiles[0]?.text
+      if (typeof source !== 'string' || source.length === 0) {
+        throw new Error('The Pine-like worker bundle is empty.')
+      }
+      return `export default ${JSON.stringify(source)}`
+    }
+  }
+}
+
 export default defineConfig(({ mode }) => ({
-  plugins: [solidPlugin({ hot: mode !== 'test' })],
+  plugins: [solidPlugin({ hot: mode !== 'test' }), pineLikeWorkerSource()],
   test: {
     environment: 'jsdom',
     globals: true

@@ -15,6 +15,7 @@
  * in the evaluator and an unknown name is reported exactly once.
  */
 
+import { PINE_LIKE_LANGUAGE_VERSION } from './limits'
 import { createPineLikeError, tokenizePineLike, type PineLikeError, type PineLikeToken } from './tokens'
 
 export interface PineLikeIdentifier {
@@ -99,7 +100,7 @@ export type PineLikeParseResult =
   | { ok: false, error: PineLikeError }
 
 /** Bumped only when the accepted grammar or the numeric semantics change. */
-export const PINE_LIKE_LANGUAGE_VERSION = 1
+export { PINE_LIKE_LANGUAGE_VERSION }
 
 /** The v1 function whitelist. Anything else is `E_UNKNOWN_FUNCTION`. */
 export type PineLikeFunctionName = 'sma' | 'ema' | 'rsi'

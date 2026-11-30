@@ -32,6 +32,8 @@ import { PriceScaleMode, PriceScaleOptions } from './price-scale'
 import { ChartEvent, ChartEventClickCallback, ChartEventType } from './chart-event'
 import { ChartSyncGroup } from './chart-sync-group'
 import { AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus } from './replay-alert'
+import { PineLikeScriptDeclaration } from './script/declaration'
+import { PineLikeScriptStatus } from './script/runtime'
 
 import './index.less'
 
@@ -45,5 +47,5 @@ export {
 }
 
 export type {
-  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, ChartAnnotationItem, ChartAnnotationItemType, ChartAnnotationOption, ChartAnnotationPoint, ChartAxisPointerOption, ChartDataZoomOption, ChartLegendOption, ChartLegendOptionItem, ChartLegendTargetType, ChartOption, ChartTextStyle, ChartTitleOption, ChartToolboxFeatureItem, ChartToolboxFeatureName, ChartToolboxOption, ChartTooltipOption, SetChartOptionOptions, Workspace, ComparisonSeries, ComparisonSeriesOptions, DateRange, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions, ChartEvent, ChartEventClickCallback, ChartEventType, AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus
+  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, ChartAnnotationItem, ChartAnnotationItemType, ChartAnnotationOption, ChartAnnotationPoint, ChartAxisPointerOption, ChartDataZoomOption, ChartLegendOption, ChartLegendOptionItem, ChartLegendTargetType, ChartOption, ChartTextStyle, ChartTitleOption, ChartToolboxFeatureItem, ChartToolboxFeatureName, ChartToolboxOption, ChartTooltipOption, SetChartOptionOptions, Workspace, ComparisonSeries, ComparisonSeriesOptions, DateRange, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions, ChartEvent, ChartEventClickCallback, ChartEventType, AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus, PineLikeScriptDeclaration, PineLikeScriptStatus
 }

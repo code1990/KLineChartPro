@@ -44,6 +44,9 @@ import { DEFAULT_CANDLE_COMPARE_RULE, completePresetExitPatch, normalizeCoreCand
 import { createAxisPriceScale, createPriceScale, type AxisPriceScale, type PriceScaleOptions } from './price-scale'
 import { createChartEvents, type ChartEvent, type ChartEventClickCallback } from './chart-event'
 import { createAlertRules, createReplayConfig, createReplayData, getAlertEvents, getReplayCursor, type AlertEvent, type AlertRule, type ReplayConfig, type ReplayState } from './replay-alert'
+import type { PineLikeCompiledScript, PineLikeScriptDeclaration } from './script/declaration'
+import { createPineLikeRuntime, type PineLikeRuntime, type PineLikeScriptStatus } from './script/runtime'
+import { createPineLikeScriptWorker } from './script/worker-entry'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: Omit<ChartPro, 'destroy'>) => void
@@ -208,6 +211,51 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     }, isStack) ?? null
   }
 
+  /**
+   * v1.8.3: host-declared Pine-like scripts.
+   *
+   * The runtime owns the worker, the request generations and the deadline; this
+   * component owns only the indicator lifecycle and the Workspace field. Script
+   * indicators are deliberately not user indicators: no Pro tooltip features,
+   * no template export, no style edit, and they are re-created from the
+   * declarations after an import instead of being read back from `indicators`.
+   */
+  const pineLikeRuntime: PineLikeRuntime = createPineLikeRuntime({ createWorker: createPineLikeScriptWorker })
+  const pineLikeIndicators = new Map<string, string>()
+
+  const isPineLikeIndicator = (indicator: Indicator): boolean => [...pineLikeIndicators.values()].includes(indicator.id)
+
+  const removePineLikeIndicators = (): void => {
+    pineLikeIndicators.forEach(indicatorId => { widget?.removeIndicator({ id: indicatorId }) })
+    pineLikeIndicators.clear()
+  }
+
+  const applyPineLikeScripts = (scripts: PineLikeCompiledScript[]): void => {
+    removePineLikeIndicators()
+    pineLikeRuntime.apply(scripts).forEach(handle => {
+      const indicatorId = widget?.createIndicator({
+        name: handle.name,
+        paneId: 'candle_pane',
+        visible: handle.visible,
+        extendData: handle.token
+      }, true) ?? null
+      if (indicatorId !== null) {
+        pineLikeIndicators.set(handle.id, indicatorId)
+      }
+    })
+  }
+
+  /**
+   * Replaces the whole script list. Validation happens before any mutation, so a
+   * rejected list leaves the chart, the worker and the previous statuses intact.
+   */
+  const setPineLikeScripts = (declarations: unknown): boolean => {
+    const compiled = pineLikeRuntime.compile(declarations)
+    if (!compiled.ok) return false
+    applyPineLikeScripts(compiled.scripts)
+    return true
+  }
+
   const refreshDrawingObjects = (): DrawingObject[] => {
     const objects = widget?.getOverlays().map(createDrawingObject) ?? []
     setDrawingObjects(objects)
@@ -287,7 +335,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   const seriesStyleTargets = (): Array<{ key: string, text: string, kind: 'indicator' | 'overlay', id: string }> => {
-    const indicators = (widget?.getIndicators() ?? []).filter(indicator => !isComparisonIndicator(indicator) && indicator.figures[0]?.type === 'line').map(indicator => ({
+    const indicators = (widget?.getIndicators() ?? []).filter(indicator => !isComparisonIndicator(indicator) && !isPineLikeIndicator(indicator) && indicator.figures[0]?.type === 'line').map(indicator => ({
       key: `indicator:${indicator.id}`, text: indicator.shortName || indicator.name, kind: 'indicator' as const, id: indicator.id
     }))
     const overlays = (widget?.getOverlays() ?? []).filter(overlay => overlay.currentStep === -1 && lineStyleOverlayNames.has(overlay.name)).map(overlay => ({
@@ -762,12 +810,23 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         return serialized
       })
       .filter((overlay): overlay is WorkspaceOverlay => overlay !== null)
-    const indicators = widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? []
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: normalizeCoreCandleType(chartStyles.candle.type) } }, cssVariables: { ...cssVariables() }, indicators, overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })) }
+    const indicators = widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator) && !isPineLikeIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? []
+    // Source text is exported only as part of this field, and only when the host
+    // declared scripts: a chart without scripts keeps an unchanged workspace.
+    const pineLikeScripts = pineLikeRuntime.getDeclarations()
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: normalizeCoreCandleType(chartStyles.candle.type) } }, cssVariables: { ...cssVariables() }, indicators, overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })), ...(pineLikeScripts.length === 0 ? {} : { pineLikeScripts }) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
     if (!isWorkspace(workspace) || !widget) return false
+    // The script field is validated first: an invalid declaration must not
+    // remove a single indicator or overlay, and must not stop a replay either.
+    let importedScripts: PineLikeCompiledScript[] = []
+    if (workspace.pineLikeScripts !== undefined) {
+      const compiled = pineLikeRuntime.compile(workspace.pineLikeScripts)
+      if (!compiled.ok) return false
+      importedScripts = compiled.scripts
+    }
     const rawOption = workspace.option ?? {}
     if (!isValidWorkspaceAnnotation(rawOption)) return false
     pendingComparisons = (workspace.comparisons ?? []).flatMap(value => {
@@ -834,6 +893,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     if (annotationOption !== undefined) {
       if (!optionApi.setOption({ annotation: annotationOption })) return false
     }
+    // `widget.removeIndicator()` above dropped the previous script lines, so the
+    // imported declarations are applied last: the chart ends in the same state a
+    // fresh `pineLikeScripts` option would produce.
+    applyPineLikeScripts(importedScripts)
     refreshDrawingObjects()
     return true
   }
@@ -867,7 +930,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getSymbol: () => symbol(),
     setPeriod: updatePeriod,
     getPeriod: () => period(),
-    exportIndicatorTemplates: (): IndicatorTemplate[] => widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? [],
+    exportIndicatorTemplates: (): IndicatorTemplate[] => widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator) && !isPineLikeIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? [],
     applyIndicatorTemplate: (template: IndicatorTemplate): boolean => {
       if (!isIndicatorTemplate(template)) {
         return false
@@ -933,6 +996,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getPriceScale: () => ({ ...priceScale() }),
     getPriceScales,
     setAxisPriceScale: updateAxisPriceScale,
+    setPineLikeScripts: (declarations: PineLikeScriptDeclaration[]) => setPineLikeScripts(declarations),
+    getPineLikeScripts: () => pineLikeRuntime.getDeclarations(),
+    getPineLikeScriptStatuses: (): PineLikeScriptStatus[] => pineLikeRuntime.getStatuses(),
     setChartEvents: updateChartEvents,
     getChartEvents: () => chartEvents().map(event => ({ ...event })),
     onChartEventClick: callback => {
@@ -1192,6 +1258,11 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       }
     })
     setSubIndicators(subIndicatorMap)
+    if (props.pineLikeScripts.length > 0) {
+      // The list was already validated when the option object was built; a
+      // rejected list cannot reach this point (the constructor throws first).
+      setPineLikeScripts(props.pineLikeScripts)
+    }
     widget?.subscribeAction('onIndicatorTooltipFeatureClick', (data) => {
       if (isIndicatorTooltipFeatureEvent(data)) {
         const { paneId, indicator, feature } = data
@@ -1230,6 +1301,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   })
 
   onCleanup(() => {
+    // Terminating the worker settles every pending calculation, so no Promise
+    // outlives the chart and no late answer can reach a disposed indicator.
+    pineLikeRuntime.dispose()
     clearReplayTimer()
     ;(widget as unknown as CoreOptionApi | null)?.unsubscribeAction('onLegendToggle', handleLegendToggle)
     ;(widget as unknown as CoreOptionApi | null)?.unsubscribeAction('onVisibleRangeChange', handleVisibleRangeChange)

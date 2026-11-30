@@ -23,6 +23,8 @@ import type { ChartType } from './chart-type'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-alert'
+import type { PineLikeScriptDeclaration } from './script/declaration'
+import type { PineLikeScriptStatus } from './script/runtime'
 
 export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-primary-color' |
@@ -208,6 +210,12 @@ export interface ChartProOptions {
   mainIndicators?: string[]
   subIndicators?: string[]
   datafeed: Datafeed
+  /**
+   * Restricted version-1 Pine-like scripts to draw. Validated as a whole: an
+   * invalid list is rejected (the constructor throws, `setPineLikeScripts`
+   * returns `false`) instead of applying the valid part.
+   */
+  pineLikeScripts?: PineLikeScriptDeclaration[]
 }
 
 export interface ChartPro {
@@ -267,6 +275,9 @@ export interface ChartPro {
   getPriceScale(): PriceScaleOptions
   getPriceScales(): AxisPriceScale[]
   setAxisPriceScale(target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>): boolean
+  setPineLikeScripts(declarations: PineLikeScriptDeclaration[]): boolean
+  getPineLikeScripts(): PineLikeScriptDeclaration[]
+  getPineLikeScriptStatuses(): PineLikeScriptStatus[]
   setChartEvents(events: ChartEvent[]): void
   getChartEvents(): ChartEvent[]
   onChartEventClick(callback: ChartEventClickCallback): () => void
