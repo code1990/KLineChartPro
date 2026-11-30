@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; }
+    #chart { width: 100%; height: 560px; }
+  </style>
+</head>
+<body>
+  <div id="chart"></div>
+  <script type="module">
+    import { KLineChartPro } from '/KLineChartPro/dist/klinecharts-pro.js'
+
+    const period = { multiplier: 1, timespan: 'minute', text: '1m' }
+
+    // Six fixed OHLC bars. Every bar has a wide high-low span and a close that
+    // sits inside it, so the high-low line is clearly the tallest column while
+    // any tick would show up as extra columns beside it.
+    const bars = [
+      { open: 50, close: 50, high: 74, low: 26 },
+      { open: 40, close: 60, high: 84, low: 36 },
+      { open: 30, close: 45, high: 69, low: 21 },
+      { open: 45, close: 55, high: 79, low: 41 },
+      { open: 70, close: 60, high: 84, low: 56 },
+      { open: 50, close: 65, high: 89, low: 46 }
+    ]
+    const data = bars.map((bar, index) => ({ timestamp: 1700000000000 + index * 60000, ...bar, volume: 100 + index }))
+
+    // The loader anchors its pages at "now" and walks backwards. These bars are
+    // fixed in 2023, so an older-history request must report "no more data";
+    // otherwise the same six bars are appended repeatedly and tile the viewport.
+    const datafeed = {
+      searchSymbols: async () => [],
+      getHistoryKLineData: async (_symbol, _period, from, to) => {
+        if (Number.isFinite(to) && to < data[0].timestamp) return []
+        if (Number.isFinite(from) && from > data[data.length - 1].timestamp) return data
+        return data.filter(item => (!Number.isFinite(from) || item.timestamp >= from) && (!Number.isFinite(to) || item.timestamp <= to))
+      },
+      subscribe: () => {},
+      unsubscribe: () => {}
+    }
+
+    const create = () => new KLineChartPro({
+      container: document.querySelector('#chart'),
+      symbol: { ticker: 'HL', name: 'High-low fixture', pricePrecision: 2, volumePrecision: 0 },
+      period,
+      locale: 'en-US',
+      theme: 'light',
+      datafeed,
+      mainIndicators: ['MA'],
+      subIndicators: ['VOL']
+    })
+
+    let pro = create()
+    pro.replaceDrawingObjects([{ name: 'segment', groupId: 'drawing_tools', paneId: 'candle_pane', points: [{ timestamp: data[1].timestamp, value: 55 }, { timestamp: data[4].timestamp, value: 65 }], visible: true, lock: false, mode: 'normal' }])
+
+    // Main, no-change and wick colours are deliberately different pure colours
+    // with no overlap: `high_low` must paint only the wick colour, `hlc` must
+    // add a main/no-change coloured close tick, and `ohlc` must paint only the
+    // main/no-change colour. The wick colour is magenta so it can never be
+    // confused with the blue no-change colour of a doji.
+    // Neutralize the last price mark and the MA lines so no other element can
+    // contribute a pure classified pixel.
+    const styleFixture = () => {
+      pro.setStyles({
+        candle: {
+          bar: {
+            upColor: '#ff0000', downColor: '#00ff00', noChangeColor: '#0000ff',
+            upBorderColor: '#783c00', downBorderColor: '#00783c', noChangeBorderColor: '#000078',
+            upWickColor: '#ff00ff', downWickColor: '#ff00ff', noChangeWickColor: '#ff00ff'
+          },
+          priceMark: {
+            show: false,
+            high: { show: false, color: '#888888' },
+            low: { show: false, color: '#888888' },
+            last: {
+              show: false,
+              upColor: '#888888', downColor: '#888888', noChangeColor: '#888888',
+              line: { show: false }, text: { show: false }
+            }
+          }
+        },
+        indicator: {
+          lastValueMark: { show: false },
+          lines: [
+            { color: '#888888' }, { color: '#888888' }, { color: '#888888' },
+            { color: '#888888' }, { color: '#888888' }
+          ]
+        }
+      })
+    }
+
+    const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 90))
+    const mainAxis = () => ({ paneId: 'candle_pane', axisId: 'candle_pane_y_axis' })
+
+    const state = () => {
+      const styles = pro.getStyles()
+      const bar = styles.candle?.bar
+      const isObject = typeof bar === 'object' && bar !== null
+      return {
+        type: pro.getChartType(),
+        coreType: styles.candle?.type,
+        compareRule: isObject ? bar.compareRule : 'callback',
+        upColor: isObject ? bar.upColor : null,
+        wickColor: isObject ? bar.upWickColor : null
+      }
+    }
+
+    // Cluster exact pure-colored pixels by column. The tallest column is the
+    // high-low line. Any tick shows up as extra columns to the left or right of
+    // it, so `width` and the left/right extents classify the three bar types
+    // without reading bar geometry from the library.
+    const barPixels = () => {
+      const canvases = [...document.querySelectorAll('#chart canvas')].filter(c => c.width > 0 && c.height > 0)
+      if (canvases.length === 0) return []
+      const maxH = canvases.reduce((m, c) => Math.max(m, c.height), 0)
+      const canvas = canvases.find(c => c.height === maxH)
+      const ctx = canvas.getContext('2d')
+      const w = canvas.width, h = canvas.height
+      const { data: pixels } = ctx.getImageData(0, 0, w, h)
+      const kindAt = (x, y) => {
+        const i = (y * w + x) * 4
+        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2], a = pixels[i + 3]
+        if (a < 100) return null
+        if (r > 245 && b > 245 && g < 10) return 'magenta'
+        if (r > 245 && g < 10 && b < 10) return 'red'
+        if (g > 245 && r < 10 && b < 10) return 'green'
+        if (b > 245 && r < 10 && g < 10) return 'blue'
+        return null
+      }
+      const clusters = []
+      let cur = null
+      for (let x = 0; x < w; x++) {
+        let count = 0, yMin = -1, yMax = -1
+        const colors = { red: 0, green: 0, blue: 0, magenta: 0 }
+        for (let y = 0; y < h; y++) {
+          const k = kindAt(x, y)
+          if (k === null) continue
+          colors[k]++
+          count++
+          if (yMin < 0) yMin = y
+          yMax = y
+        }
+        if (count === 0) { cur = null; continue }
+        if (cur === null) {
+          cur = { x1: x, x2: x, count: 0, height: 0, red: 0, green: 0, blue: 0, magenta: 0, columns: [] }
+          clusters.push(cur)
+        }
+        cur.x2 = x
+        cur.count += count
+        cur.height = Math.max(cur.height, yMax - yMin + 1)
+        cur.red += colors.red
+        cur.green += colors.green
+        cur.blue += colors.blue
+        cur.magenta += colors.magenta
+        cur.columns.push({ x, count, height: yMax - yMin + 1 })
+      }
+      return clusters.map(cluster => {
+        let tallX = cluster.x1, tallHeight = -1
+        for (const column of cluster.columns) {
+          if (column.height > tallHeight) { tallHeight = column.height; tallX = column.x }
+        }
+        return {
+          x1: cluster.x1, x2: cluster.x2,
+          width: cluster.x2 - cluster.x1 + 1,
+          tallX, tallHeight,
+          leftWidth: tallX - cluster.x1,
+          rightWidth: cluster.x2 - tallX,
+          red: cluster.red, green: cluster.green, blue: cluster.blue, magenta: cluster.magenta
+        }
+      })
+    }
+
+    const setType = async (type) => {
+      pro.setChartType(type)
+      await settle()
+      return { ...state(), bars: barPixels() }
+    }
+    const setStylesDirect = async (patch) => {
+      pro.setStyles(patch)
+      await settle()
+      return { ...state(), bars: barPixels() }
+    }
+    const setIndexed = async () => {
+      const accepted = pro.setAxisPriceScale(mainAxis(), { mode: 'indexed' })
+      await settle()
+      const axis = pro.getPriceScales().find(scale => scale.paneId === 'candle_pane' && scale.axisId === 'candle_pane_y_axis')
+      return { accepted, mode: pro.getPriceScale().mode, axisName: axis?.name, ...state(), bars: barPixels() }
+    }
+    const rebuild = async () => {
+      const workspace = pro.exportWorkspace()
+      pro.destroy()
+      pro = create()
+      const imported = pro.importWorkspace(workspace)
+      await settle()
+      return {
+        imported,
+        ...state(),
+        workspaceType: workspace.styles.candle?.type,
+        workspaceCompareRule: workspace.styles.candle?.bar?.compareRule,
+        indicators: pro.exportIndicatorTemplates().map(item => item.name),
+        drawings: pro.getDrawingObjects().length,
+        bars: barPixels()
+      }
+    }
+    const screenshot = async () => {
+      const button = document.querySelector('button[aria-label="Screenshot"]')
+      button?.click()
+      await settle()
+      const image = document.querySelector('img[src^="data:image/jpeg"]')
+      return { clicked: !!button, exported: image?.getAttribute('src')?.startsWith('data:image/jpeg;base64,') ?? false }
+    }
+
+    await styleFixture()
+    await settle()
+    await settle()
+
+    window.v1552 = {
+      pro: () => pro,
+      data: () => data,
+      settle,
+      state,
+      setType,
+      setStylesDirect,
+      bars: barPixels,
+      setIndexed,
+      rebuild,
+      screenshot,
+      canvasSize: () => [...document.querySelectorAll('#chart canvas')].map(canvas => `${canvas.width}x${canvas.height}`),
+      workspace: () => pro.exportWorkspace(),
+      drawings: () => pro.getDrawingObjects().length,
+      indicators: () => pro.exportIndicatorTemplates().map(item => item.name),
+      resize: () => window.dispatchEvent(new Event('resize'))
+    }
+    performance.mark('v1552-ready')
+    document.body.dataset.ready = 'true'
+  </script>
+</body>
+</html>

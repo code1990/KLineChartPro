@@ -62,4 +62,19 @@ describe('workspace', () => {
     expect(fromCoreChartType(wire.styles.candle.type)).toBe('hlc_bars')
     expect(wire.styles.candle.bar.compareRule).toBe('previous_close')
   })
+
+  it('roundtrips a high_low chart type with a previous-close rule', () => {
+    const workspace = {
+      version: 1 as const, symbol: {}, period: {}, theme: 'light', locale: 'en-US', timezone: 'Etc/UTC',
+      styles: { candle: { type: 'high_low', bar: { compareRule: 'previous_close' } } },
+      cssVariables: {}, indicators: [], overlays: []
+    }
+    expect(isWorkspace(workspace)).toBe(true)
+    expect(fromCoreChartType(workspace.styles.candle.type)).toBe('high_low')
+    const wire = JSON.parse(JSON.stringify(workspace))
+    expect(isWorkspace(wire)).toBe(true)
+    expect(normalizeCoreCandleType(wire.styles.candle.type)).toBe('high_low')
+    expect(fromCoreChartType(wire.styles.candle.type)).toBe('high_low')
+    expect(wire.styles.candle.bar.compareRule).toBe('previous_close')
+  })
 })

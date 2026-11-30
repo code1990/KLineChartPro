@@ -27,6 +27,7 @@ export function getOptions (locale: string) {
         { key: 'candle_down_stroke', text: i18n('candle_down_stroke', locale) },
         { key: 'ohlc', text: i18n('ohlc', locale) },
         { key: 'hlc', text: i18n('hlc', locale) },
+        { key: 'high_low', text: i18n('high_low', locale) },
         { key: 'area', text: i18n('area', locale) },
         { key: 'line', text: i18n('line', locale) },
         { key: 'line_with_markers', text: i18n('line_with_markers', locale) },

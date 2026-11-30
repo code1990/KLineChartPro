@@ -9,7 +9,19 @@ describe('chart type', () => {
     expect(toCoreChartType('step_line')).toBe('step_line')
     expect(toCoreChartType('column')).toBe('column')
     expect(toCoreChartType('hlc_bars')).toBe('hlc')
+    expect(toCoreChartType('high_low')).toBe('high_low')
     expect(toCoreChartType('hollow_candles')).toBe('candle_up_stroke')
+  })
+
+  it('reads high_low back exactly instead of flattening it into another bar type', () => {
+    expect(fromCoreChartType('high_low')).toBe('high_low')
+    expect(resolveChartType({ candle: { type: 'high_low' } })).toBe('high_low')
+    expect(fromCoreChartType('hlc')).toBe('hlc_bars')
+    expect(fromCoreChartType('ohlc')).toBe('bar')
+  })
+
+  it('keeps high_low in the Workspace whitelist', () => {
+    expect(normalizeCoreCandleType('high_low')).toBe('high_low')
   })
 
   it('reads hlc_bars back exactly instead of flattening it into bar', () => {
@@ -55,6 +67,10 @@ describe('chart type', () => {
     const hlcWorkspace = { styles: { candle: { type: toCoreChartType('hlc_bars') } } }
     expect(fromCoreChartType(hlcWorkspace.styles.candle.type)).toBe('hlc_bars')
     expect(hlcWorkspace.styles.candle.type).toBe('hlc')
+
+    const highLowWorkspace = { styles: { candle: { type: toCoreChartType('high_low') } } }
+    expect(fromCoreChartType(highLowWorkspace.styles.candle.type)).toBe('high_low')
+    expect(highLowWorkspace.styles.candle.type).toBe('high_low')
   })
 
   it('never rewrites the neighbouring candle types while handling hlc', () => {
