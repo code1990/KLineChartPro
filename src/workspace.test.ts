@@ -24,4 +24,11 @@ describe('workspace', () => {
     expect(workspace.styles.candle.type).toBe('line_with_markers')
     expect(fromCoreChartType(workspace.styles.candle.type)).toBe('line_with_markers')
   })
+
+  it('roundtrips a step_line chart type in a workspace', () => {
+    const workspace = { version: 1 as const, symbol: {}, period: {}, theme: 'light', locale: 'en-US', timezone: 'Etc/UTC', styles: { candle: { type: 'step_line' } }, cssVariables: {}, indicators: [], overlays: [] }
+    expect(isWorkspace(workspace)).toBe(true)
+    expect(workspace.styles.candle.type).toBe('step_line')
+    expect(fromCoreChartType(workspace.styles.candle.type)).toBe('step_line')
+  })
 })

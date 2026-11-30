@@ -6,11 +6,13 @@ describe('chart type', () => {
   it('maps every public type to a core type', () => {
     expect(toCoreChartType('candlestick')).toBe('candle_solid')
     expect(toCoreChartType('line_with_markers')).toBe('line_with_markers')
+    expect(toCoreChartType('step_line')).toBe('step_line')
     expect(toCoreChartType('column')).toBe('column')
   })
 
-  it('reads line_with_markers back exactly', () => {
+  it('reads line_with_markers and step_line back exactly', () => {
     expect(fromCoreChartType('line_with_markers')).toBe('line_with_markers')
+    expect(fromCoreChartType('step_line')).toBe('step_line')
     expect(fromCoreChartType('line')).toBe('line')
     expect(fromCoreChartType('area')).toBe('area')
   })
@@ -25,5 +27,9 @@ describe('chart type', () => {
     const workspace = { styles: { candle: { type: toCoreChartType('line_with_markers') } } }
     expect(fromCoreChartType(workspace.styles.candle.type)).toBe('line_with_markers')
     expect(workspace.styles.candle.type).toBe('line_with_markers')
+
+    const stepWorkspace = { styles: { candle: { type: toCoreChartType('step_line') } } }
+    expect(fromCoreChartType(stepWorkspace.styles.candle.type)).toBe('step_line')
+    expect(stepWorkspace.styles.candle.type).toBe('step_line')
   })
 })

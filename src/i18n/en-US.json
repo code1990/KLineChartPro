@@ -112,6 +112,7 @@
   "area": "Area",
   "line": "Line",
   "line_with_markers": "Line with markers",
+  "step_line": "Step line",
   "baseline": "Baseline",
   "column": "Columns",
   "last_price_show": "Show Last Price",

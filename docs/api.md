@@ -138,7 +138,7 @@ if (drawing) {
 () => ChartType
 ```
 
-切换或读取主图类型：`candlestick`、`bar`、`area`、`line`、`line_with_markers`、`baseline`、`column`。`line_with_markers` 在折线的每个可见有效点绘制实心圆 marker，marker 复用 `candle.area.point.color` 与受 bar 间距裁剪的 `candle.area.point.radius`，不启用末价波纹。类型只改变核心渲染样式，不转换 OHLC 数据；Workspace 通过核心 `styles.candle.type` 自动恢复。
+切换或读取主图类型：`candlestick`、`bar`、`area`、`line`、`line_with_markers`、`step_line`、`baseline`、`column`。`line_with_markers` 在折线的每个可见有效点绘制实心圆 marker，marker 复用 `candle.area.point.color` 与受 bar 间距裁剪的 `candle.area.point.radius`，不启用末价波纹。`step_line` 按阶梯路径绘制：价格从上一根到当前 bar 的时间点保持前值（水平段），并在当前 bar 时间点跳变到当前值（垂直段）；它忽略 `candle.area.smooth`，不填充面积、不绘制每点 marker，沿用普通 `line` 的末价 point/ripple。两种类型只改变核心渲染样式，不转换 OHLC 数据；Workspace 通过核心 `styles.candle.type` 自动恢复。
 
 ### setPriceScale(options) / getPriceScale()
 ```typescript
