@@ -181,6 +181,8 @@ group.destroy()
 ```
 
 Synchronizes existing Pro instances' symbol, period, and complete visible time range. A source lock prevents feedback loops. DOM layout, datafeeds, and zoom ratios remain host-owned.
+
+The visible range is strictly single-source: the first `add()`ed instance publishes its range and the others receive it; a target's own range events are never written back. The range is the same closed interval with exactly matching timestamps at both ends — pixel width, `barSpace`, and zoom ratio are never copied, so targets of a different width lay out under the existing core constraints. When a target rejects the range because its asynchronous `Datafeed` has not returned data yet, or because of `resetData()`, zooming, or resizing, the coordinator keeps the **latest** pending range per target and retries once for that target alone the next time it reports a visible range. Data arrival therefore converges on its own with "latest source range wins"; a target that keeps rejecting keeps its current range, and nothing guesses the nearest bar, issues extra data requests, or affects other targets. `remove()` drops that instance's pending range; removing the source clears the ranges left by the old source before the existing rule picks the next source. `ChartPro` exposes no destroy lifecycle to subscribe to, so hosts must still call `remove(chart)` or `group.destroy()` before destroying an instance.
 + `datafeed` Data access API implementation
 
 ## Chart API

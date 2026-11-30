@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; font: 12px/1.4 sans-serif; }
+    .row { display: flex; gap: 8px; }
+    .cell { flex: 1 1 0; min-width: 0; }
+    .cell h2 { margin: 4px 6px; font-size: 12px; font-weight: 600; }
+    .chart { width: 100%; height: 260px; }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <div class="cell"><h2>A (source)</h2><div class="chart" id="chart-a"></div></div>
+    <div class="cell"><h2>B (delayed datafeed)</h2><div class="chart" id="chart-b"></div></div>
+    <div class="cell"><h2>C (immediate datafeed)</h2><div class="chart" id="chart-c"></div></div>
+  </div>
+  <div id="chart-d" style="position:absolute; left:-3000px; top:0; width:320px; height:200px"></div>
+  <script type="module">
+    import { KLineChartPro, ChartSyncGroup } from '/KLineChartPro/dist/klinecharts-pro.js'
+
+    const period = { multiplier: 1, timespan: 'minute', text: '1m' }
+    const symbol = { ticker: 'SYNC', name: 'Sync fixture', pricePrecision: 2, volumePrecision: 0 }
+    const data = Array.from({ length: 40 }, (_, index) => ({
+      timestamp: 1700000000000 + index * 60000,
+      open: 100 + index,
+      high: 106 + index,
+      low: 94 + index,
+      close: 100 + index + (index % 3 === 0 ? -4 : 4),
+      volume: 100 + index
+    }))
+
+    // The loader anchors its pages at "now" and walks backwards. This data is
+    // fixed in 2023, so older-history requests must report "no more data";
+    // otherwise the same page is appended repeatedly.
+    const slice = (from, to) => {
+      if (Number.isFinite(to) && to < data[0].timestamp) return []
+      if (Number.isFinite(from) && from > data[data.length - 1].timestamp) return data
+      return data.filter(item => (!Number.isFinite(from) || item.timestamp >= from) && (!Number.isFinite(to) || item.timestamp <= to))
+    }
+    const immediateFeed = () => ({
+      searchSymbols: async () => [],
+      getHistoryKLineData: async (_symbol, _period, from, to) => slice(from, to),
+      subscribe: () => {},
+      unsubscribe: () => {}
+    })
+
+    // Chart B holds its first page until the test releases the gate, which is
+    // how an asynchronous Datafeed looks to the sync group: the initial range
+    // arrives before any timestamp the range could be applied to exists.
+    let releaseGate = () => {}
+    const gate = new Promise(resolve => { releaseGate = resolve })
+    const delayedFeed = () => ({
+      searchSymbols: async () => [],
+      getHistoryKLineData: async (_symbol, _period, from, to) => { await gate; return slice(from, to) },
+      subscribe: () => {},
+      unsubscribe: () => {}
+    })
+
+    const failures = []
+    window.addEventListener('error', event => failures.push(String(event.message)))
+    window.addEventListener('unhandledrejection', event => failures.push(String(event.reason)))
+
+    const create = (container, datafeed) => new KLineChartPro({
+      container,
+      symbol,
+      period,
+      locale: 'en-US',
+      theme: 'light',
+      datafeed,
+      mainIndicators: ['MA'],
+      subIndicators: ['VOL']
+    })
+
+    const ranges = { a: [], b: [], c: [], d: [] }
+    const applied = { a: [], b: [], c: [], d: [] }
+
+    const track = (chart, key) => {
+      chart.onVisibleTimeRangeChange(range => ranges[key].push(range))
+      const original = chart.setVisibleTimeRange.bind(chart)
+      // Fixture instrumentation of the public method: records what the group
+      // actually asked for, and what the chart answered.
+      chart.setVisibleTimeRange = range => {
+        applied[key].push({ range, accepted: original(range) })
+        return applied[key][applied[key].length - 1].accepted
+      }
+      return chart
+    }
+
+    const a = track(create(document.querySelector('#chart-a'), immediateFeed()), 'a')
+    let b = track(create(document.querySelector('#chart-b'), delayedFeed()), 'b')
+    const c = track(create(document.querySelector('#chart-c'), immediateFeed()), 'c')
+
+    let group = new ChartSyncGroup()
+    group.add(a)
+    group.add(b)
+    group.add(c)
+
+    const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 80))
+    const waitUntil = async (predicate, timeout = 8000) => {
+      const started = Date.now()
+      while (Date.now() - started < timeout) {
+        if (predicate()) return true
+        await settle()
+      }
+      return false
+    }
+    const rangeOf = (key, index) => ({ from: data[index].timestamp, to: data[data.length - 1 - index].timestamp })
+
+    const state = () => ({
+      ranges: { a: a.getVisibleTimeRange(), b: b.getVisibleTimeRange(), c: c.getVisibleTimeRange() },
+      applied: { a: applied.a.slice(), b: applied.b.slice(), c: applied.c.slice() },
+      events: { a: ranges.a.length, b: ranges.b.length, c: ranges.c.length },
+      failures: failures.slice()
+    })
+
+    const ready = async () => {
+      const ok = await waitUntil(() => a.getVisibleTimeRange() !== null && c.getVisibleTimeRange() !== null)
+      await settle()
+      return { ok, bHasData: b.getVisibleTimeRange() !== null }
+    }
+
+    const setRange = async (key, from, to) => {
+      const chart = key === 'a' ? a : key === 'b' ? b : c
+      const accepted = chart.setVisibleTimeRange({ from: data[from].timestamp, to: data[to].timestamp })
+      await settle()
+      return { accepted, ...state() }
+    }
+
+    const release = async () => {
+      releaseGate()
+      const converged = await waitUntil(() => b.getVisibleTimeRange() !== null)
+      await settle()
+      return { converged, ...state() }
+    }
+
+    const waitConverged = async (index) => {
+      const target = data[data.length - 1 - index].timestamp
+      const ok = await waitUntil(() => {
+        const range = b.getVisibleTimeRange()
+        return range !== null && range.to === target
+      })
+      await settle()
+      return { ok, ...state() }
+    }
+
+    const removeB = async () => {
+      group.remove(b)
+      await settle()
+      return state()
+    }
+    const reAddB = async () => {
+      group.add(b)
+      await settle()
+      return state()
+    }
+    const destroyGroup = async () => {
+      group.destroy()
+      await settle()
+      return state()
+    }
+    const newGroup = async () => {
+      group = new ChartSyncGroup()
+      group.add(a)
+      group.add(c)
+      await settle()
+      return state()
+    }
+    const rebuildB = async () => {
+      group.remove(b)
+      b.destroy()
+      const rebuilt = track(create(document.querySelector('#chart-b'), immediateFeed()), 'b')
+      b = rebuilt
+      group.add(b)
+      await waitUntil(() => b.getVisibleTimeRange() !== null)
+      await settle()
+      return state()
+    }
+
+    // A chart whose Datafeed always fails must not disturb the group.
+    let d = null
+    const addFailing = async () => {
+      const feed = {
+        searchSymbols: async () => [],
+        getHistoryKLineData: async () => { throw new Error('deliberate datafeed failure') },
+        subscribe: () => {},
+        unsubscribe: () => {}
+      }
+      d = track(create(document.querySelector('#chart-d'), feed), 'd')
+      group.add(d)
+      await settle()
+      return state()
+    }
+
+    const importWorkspace = async () => {
+      const workspace = a.exportWorkspace()
+      const ok = c.importWorkspace(workspace)
+      await settle()
+      return { ok, ...state() }
+    }
+
+    const startReplay = async () => {
+      const started = await c.startReplay({ from: data[10].timestamp, to: data[30].timestamp, speed: 1000 })
+      await settle()
+      return { started, ...state() }
+    }
+
+    const clearRecords = () => {
+      Object.keys(ranges).forEach(key => { ranges[key].length = 0 })
+      Object.keys(applied).forEach(key => { applied[key].length = 0 })
+    }
+
+    window.v161 = {
+      state, ready, setRange, release, waitConverged, clearRecords,
+      removeB, reAddB, destroyGroup, newGroup, rebuildB, addFailing,
+      importWorkspace, startReplay,
+      data, rangeOf
+    }
+    document.body.dataset.ready = 'true'
+  </script>
+</body>
+</html>
