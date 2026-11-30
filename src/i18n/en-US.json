@@ -111,6 +111,7 @@
   "ohlc": "OHLC",
   "hlc": "HLC bars",
   "high_low": "High-low",
+  "hlc_area": "HLC Area",
   "area": "Area",
   "line": "Line",
   "line_with_markers": "Line with markers",

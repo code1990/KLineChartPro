@@ -10,6 +10,7 @@ describe('chart type', () => {
     expect(toCoreChartType('column')).toBe('column')
     expect(toCoreChartType('hlc_bars')).toBe('hlc')
     expect(toCoreChartType('high_low')).toBe('high_low')
+    expect(toCoreChartType('hlc_area')).toBe('hlc_area')
     expect(toCoreChartType('hollow_candles')).toBe('candle_up_stroke')
   })
 
@@ -22,6 +23,25 @@ describe('chart type', () => {
 
   it('keeps high_low in the Workspace whitelist', () => {
     expect(normalizeCoreCandleType('high_low')).toBe('high_low')
+  })
+
+  it('maps hlc_area to the core type of the same name and reads it back', () => {
+    expect(toCoreChartType('hlc_area')).toBe('hlc_area')
+    expect(fromCoreChartType('hlc_area')).toBe('hlc_area')
+    expect(resolveChartType({ candle: { type: 'hlc_area' } })).toBe('hlc_area')
+    expect(resolveChartType({ candle: { type: 'hlc_area', bar: { compareRule: 'previous_close' } } })).toBe('hlc_area')
+    expect(normalizeCoreCandleType('hlc_area')).toBe('hlc_area')
+    expect(toCoreStylePatch('hlc_area')).toEqual({ candle: { type: 'hlc_area' } })
+  })
+
+  it('never flattens hlc_area into area or candlestick', () => {
+    expect(fromCoreChartType('hlc_area')).not.toBe('area')
+    expect(fromCoreChartType('hlc_area')).not.toBe('candlestick')
+    expect(fromCoreChartType('area')).not.toBe('hlc_area')
+    for (const type of ['high_low', 'hlc', 'area', 'line'] as const) {
+      expect(normalizeCoreCandleType(type)).toBe(type)
+      expect(fromCoreChartType(type)).not.toBe('hlc_area')
+    }
   })
 
   it('reads hlc_bars back exactly instead of flattening it into bar', () => {

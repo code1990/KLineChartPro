@@ -63,6 +63,23 @@ describe('workspace', () => {
     expect(wire.styles.candle.bar.compareRule).toBe('previous_close')
   })
 
+  it('roundtrips an hlc_area chart type with its two range colours', () => {
+    const workspace = {
+      version: 1 as const, symbol: {}, period: {}, theme: 'light', locale: 'en-US', timezone: 'Etc/UTC',
+      styles: { candle: { type: 'hlc_area', hlcArea: { rangeColor: '#1677FF', rangeFillColor: 'rgba(22, 119, 255, 0.25)' } } },
+      cssVariables: {}, indicators: [], overlays: []
+    }
+    expect(isWorkspace(workspace)).toBe(true)
+    expect(fromCoreChartType(workspace.styles.candle.type)).toBe('hlc_area')
+    const wire = JSON.parse(JSON.stringify(workspace))
+    expect(isWorkspace(wire)).toBe(true)
+    expect(normalizeCoreCandleType(wire.styles.candle.type)).toBe('hlc_area')
+    expect(fromCoreChartType(wire.styles.candle.type)).toBe('hlc_area')
+    expect(wire.styles.candle.hlcArea).toEqual({ rangeColor: '#1677FF', rangeFillColor: 'rgba(22, 119, 255, 0.25)' })
+    // The workspace carries core fields only: no Pro-only chart type or colour key.
+    expect(Object.keys(wire.styles.candle).sort()).toEqual(['hlcArea', 'type'])
+  })
+
   it('roundtrips a high_low chart type with a previous-close rule', () => {
     const workspace = {
       version: 1 as const, symbol: {}, period: {}, theme: 'light', locale: 'en-US', timezone: 'Etc/UTC',

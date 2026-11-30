@@ -138,11 +138,13 @@ if (drawing) {
 () => ChartType
 ```
 
-切换或读取主图类型：`candlestick`、`bar`、`hlc_bars`、`high_low`、`area`、`line`、`line_with_markers`、`step_line`、`baseline`、`column`、`hollow_candles`。`line_with_markers` 在折线的每个可见有效点绘制实心圆 marker，marker 复用 `candle.area.point.color` 与受 bar 间距裁剪的 `candle.area.point.radius`，不启用末价波纹。`step_line` 按阶梯路径绘制：价格从上一根到当前 bar 的时间点保持前值（水平段），并在当前 bar 时间点跳变到当前值（垂直段）；它忽略 `candle.area.smooth`，不填充面积、不绘制每点 marker，沿用普通 `line` 的末价 point/ripple。两种类型只改变核心渲染样式，不转换 OHLC 数据；Workspace 通过核心 `styles.candle.type` 自动恢复。
+切换或读取主图类型：`candlestick`、`bar`、`hlc_bars`、`high_low`、`hlc_area`、`area`、`line`、`line_with_markers`、`step_line`、`baseline`、`column`、`hollow_candles`。`line_with_markers` 在折线的每个可见有效点绘制实心圆 marker，marker 复用 `candle.area.point.color` 与受 bar 间距裁剪的 `candle.area.point.radius`，不启用末价波纹。`step_line` 按阶梯路径绘制：价格从上一根到当前 bar 的时间点保持前值（水平段），并在当前 bar 时间点跳变到当前值（垂直段）；它忽略 `candle.area.smooth`，不填充面积、不绘制每点 marker，沿用普通 `line` 的末价 point/ripple。两种类型只改变核心渲染样式，不转换 OHLC 数据；Workspace 通过核心 `styles.candle.type` 自动恢复。
 
 `hlc_bars` 对应核心 `styles.candle.type = 'hlc'`：每根 bar 只绘制从 `high` 到 `low` 的垂直线和从中心向右的 `close` 短横线，不绘制 `open` 左横线，也不绘制实体。颜色沿用核心既有 `CandleBarColor` 与 `compareRule`（默认 `current_open`）口径，`open` 只作为颜色比较的输入而不参与绘制；`high`、`low`、`close` 仍完整参与价格轴范围、tooltip、crosshair、导出与实时最后 bar 更新。该类型只改变渲染样式，不转换数据，也不新增样式字段；Workspace 通过核心 `styles.candle.type` 自动恢复。
 
 `high_low` 对应核心同名的 `styles.candle.type = 'high_low'`：每根 bar 只绘制从 `high` 到 `low` 的垂直线，不绘制 `open`/`close` 横线，也不绘制实体，因此不会与 `ohlc` 或 `hlc_bars` 混淆。线条复用 `candle.bar` 的 wick 颜色，与 `hlc_bars` 的高低价线同源，两者切换只差一条 `close` 短横线；颜色仍由既有 `compareRule` 决定，`open`/`close` 只作为颜色输入。`high`、`low` 决定价格轴范围，tooltip、crosshair、导出与实时更新不变。该类型只改变渲染样式，不转换数据，也不新增样式字段；Workspace 通过核心 `styles.candle.type` 自动恢复。
+
+`hlc_area` 对应核心同名的 `styles.candle.type = 'hlc_area'`：每一段连续有效 bar 绘制 high-low 区间带（`high` 为上边界、`low` 为下边界、两者之间填充），再在其上绘制 `close` 折线，绝不填充到价格轴基线。`high`、`low`、`close` 必须均为有限数值且 `low ≤ close ≤ high`，否则该 bar 是断点：不跨缺口连线、不猜最近值、不以零补齐；两侧都被断点隔开的孤立单根 bar 带宽为 0，不额外补画竖线。区间带由 `candle.hlcArea.rangeColor`（不透明边界）与 `candle.hlcArea.rangeFillColor`（半透明填充）控制，`close` 折线复用 `candle.area.lineColor` 与 `candle.area.lineSize`。该类型固定直线，忽略 `candle.area.smooth`，不绘制每点 marker 或末价波纹；价格轴按完整有效 `high`/`low` 取值，tooltip 与 crosshair 仍报告原始 OHLC，数据不派生也不覆盖，最后价线仍按 `close` 工作。该类型只改变同一份 OHLC 的 Canvas 表现，Workspace 通过核心 `styles.candle.type` 与 `styles.candle.hlcArea` 自动恢复。
 
 `hollow_candles` 是 Pro 的命名预设，不是新的核心 `CandleType`：调用时一次性写入 `styles.candle.type = 'candle_up_stroke'` 与 `styles.candle.bar.compareRule = 'previous_close'` 两个字段。上涨（`close > open`）实体空心，收平或下跌实体实心；颜色由本根 `close` 相对前一根 `close` 的涨、跌、平决定，首根没有前收价时沿用核心自身的 `close` 回退为无变化色。两个字段必须同时生效才会被识别：直接通过 `setStyles()` 或设置面板修改其中任一字段后，`getChartType()` 从完整的 `getStyles()` 结果重新判定并回退，不会对半预设或普通 `candle_up_stroke` 宣称该类型；切出预设时同时恢复默认比较规则，避免把前收比较规则残留到普通蜡烛类型。Workspace 不新增字段，导出的是完整核心 `styles`，导入后同样从完整 styles 判定预设。该预设只组合已有核心样式，不改动 OHLC、时间轴、价格轴、tooltip、crosshair、指标、绘图、导出或核心包产物。
 

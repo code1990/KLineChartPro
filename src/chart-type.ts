@@ -1,12 +1,14 @@
 import type { DeepPartial, Styles } from 'klinecharts'
 
-export type ChartType = 'candlestick' | 'bar' | 'hlc_bars' | 'high_low' | 'area' | 'line' | 'line_with_markers' | 'step_line' | 'baseline' | 'column' | 'hollow_candles'
+export type ChartType = 'candlestick' | 'bar' | 'hlc_bars' | 'high_low' | 'hlc_area' | 'area' | 'line' | 'line_with_markers' | 'step_line' | 'baseline' | 'column' | 'hollow_candles'
 
 /** The public name of a core candle type that has its own Pro chart type. */
 export const HLC_BARS_CHART_TYPE = 'hlc_bars'
 export const HLC_BARS_CORE_TYPE = 'hlc'
 export const HIGH_LOW_CHART_TYPE = 'high_low'
 export const HIGH_LOW_CORE_TYPE = 'high_low'
+export const HLC_AREA_CHART_TYPE = 'hlc_area'
+export const HLC_AREA_CORE_TYPE = 'hlc_area'
 
 export type CoreCandleType = Styles['candle']['type']
 export type CandleCompareRule = 'current_open' | 'previous_close'
@@ -22,6 +24,7 @@ const CORE_CHART_TYPES: Record<ChartType, CoreCandleType> = {
   bar: 'ohlc',
   hlc_bars: HLC_BARS_CORE_TYPE,
   high_low: HIGH_LOW_CORE_TYPE,
+  hlc_area: HLC_AREA_CORE_TYPE,
   area: 'area',
   line: 'line',
   line_with_markers: 'line_with_markers',
@@ -33,7 +36,7 @@ const CORE_CHART_TYPES: Record<ChartType, CoreCandleType> = {
 
 const CORE_CANDLE_TYPES = new Set<CoreCandleType>([
   'candle_solid', 'candle_stroke', 'candle_up_stroke', 'candle_down_stroke',
-  'ohlc', 'hlc', 'high_low', 'area', 'line', 'line_with_markers', 'step_line', 'baseline', 'column'
+  'ohlc', 'hlc', 'high_low', 'hlc_area', 'area', 'line', 'line_with_markers', 'step_line', 'baseline', 'column'
 ])
 
 export function toCoreChartType (type: ChartType): CoreCandleType {
@@ -75,6 +78,7 @@ export function fromCoreChartType (type: unknown): ChartType {
   if (type === 'ohlc') return 'bar'
   if (type === HLC_BARS_CORE_TYPE) return HLC_BARS_CHART_TYPE
   if (type === HIGH_LOW_CORE_TYPE) return HIGH_LOW_CHART_TYPE
+  if (type === HLC_AREA_CORE_TYPE) return HLC_AREA_CHART_TYPE
   if (type === 'area' || type === 'line' || type === 'line_with_markers' || type === 'step_line' || type === 'baseline' || type === 'column') return type
   return 'candlestick'
 }
