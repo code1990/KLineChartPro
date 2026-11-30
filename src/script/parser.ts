@@ -1,11 +1,11 @@
 /**
- * v1.8.1 prototype: recursive-descent parser for the Pine-like language.
+ * v1.8.2 Pine-like language, version 1: recursive-descent parser.
  *
- * The grammar is fixed on purpose. A script is exactly:
+ * The grammar is fixed and versioned on purpose. A script is exactly:
  *
  *     indicator("<title>", overlay = true)   // overlay is optional
  *     <constant> = <positive integer>
- *     plot(sma(close, <constant>))
+ *     plot(<fn>(close, <constant>))          // fn is sma, ema or rsi
  *
  * Anything beyond that shape is rejected with a deterministic error, never
  * "best effort" parsed: a half understood script must not reach the chart.
@@ -85,6 +85,12 @@ export type PineLikeStatement =
 
 export interface PineLikeProgram {
   kind: 'program'
+  /**
+   * Version of the language contract this AST was produced for. v1 is the only
+   * version that exists; the evaluator refuses anything else instead of guessing
+   * at semantics it does not know.
+   */
+  languageVersion: typeof PINE_LIKE_LANGUAGE_VERSION
   statements: PineLikeStatement[]
 }
 
@@ -92,12 +98,18 @@ export type PineLikeParseResult =
   | { ok: true, program: PineLikeProgram }
   | { ok: false, error: PineLikeError }
 
+/** Bumped only when the accepted grammar or the numeric semantics change. */
+export const PINE_LIKE_LANGUAGE_VERSION = 1
+
+/** The v1 function whitelist. Anything else is `E_UNKNOWN_FUNCTION`. */
+export type PineLikeFunctionName = 'sma' | 'ema' | 'rsi'
+
+export const SUPPORTED_FUNCTIONS: readonly PineLikeFunctionName[] = ['sma', 'ema', 'rsi']
+
 /**
- * Only `sma` and the `close` series exist in this prototype. Both lists are used
- * to produce a precise error (`E_UNKNOWN_FUNCTION` / `E_UNSUPPORTED_SERIES`)
- * instead of a generic "unsupported".
+ * Only the `close` series exists in v1. Used to produce a precise error
+ * (`E_UNSUPPORTED_SERIES`) instead of a generic "unsupported".
  */
-export const SUPPORTED_FUNCTIONS = ['sma'] as const
 export const SUPPORTED_SERIES = ['close'] as const
 
 /** Identifiers that resolve to a known-but-unimplemented Pine concept. */
@@ -109,10 +121,16 @@ const UNSUPPORTED_KEYWORDS = new Set([
 ])
 
 /** Names a constant may not take, so `plot(...)` stays unambiguous. */
-const RESERVED_NAMES = new Set(['indicator', 'plot', ...SUPPORTED_FUNCTIONS])
+const RESERVED_NAMES = new Set<string>(['indicator', 'plot', ...SUPPORTED_FUNCTIONS])
+
+/**
+ * Operators are lexed (so the message can name the construct) but never parsed:
+ * v1 has no arithmetic or comparison expressions.
+ */
+const OPERATOR_PUNCTUATION = new Set(['+', '-', '*', '/', '%', '<', '>', '!', '?', '&', '|'])
 
 /** Resource guard: a window longer than this is rejected instead of computed. */
-export const MAX_SMA_LENGTH = 5000
+export const MAX_WINDOW_LENGTH = 5000
 
 class ParseFailure extends Error {
   constructor (readonly detail: PineLikeError) {
@@ -166,8 +184,8 @@ export function parsePineLike (source: unknown): PineLikeParseResult {
     if (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
       fail(token, 'E_INVALID_NUMBER', `"${token.value}" is not a positive integer.`)
     }
-    if (value > MAX_SMA_LENGTH) {
-      fail(token, 'E_INVALID_NUMBER', `The window must not exceed ${MAX_SMA_LENGTH}.`)
+    if (value > MAX_WINDOW_LENGTH) {
+      fail(token, 'E_INVALID_NUMBER', `The window must not exceed ${MAX_WINDOW_LENGTH}.`)
     }
     return { kind: 'number', value, line: token.line, column: token.column }
   }
@@ -195,6 +213,9 @@ export function parsePineLike (source: unknown): PineLikeParseResult {
     }
     if (isPunct(token, '[')) {
       fail(token, 'E_UNSUPPORTED_FEATURE', 'Historical indexing such as `close[1]` is not supported.')
+    }
+    if (token.type === 'punct' && OPERATOR_PUNCTUATION.has(token.value)) {
+      fail(token, 'E_UNSUPPORTED_FEATURE', `The operator "${token.value}" is not supported; v1 has no expressions.`)
     }
     return fail(token, 'E_EXPECTED_TOKEN', 'Expected an expression.')
   }
@@ -273,7 +294,11 @@ export function parsePineLike (source: unknown): PineLikeParseResult {
       if (UNSUPPORTED_KEYWORDS.has(calleeToken.value)) {
         fail(calleeToken, 'E_UNSUPPORTED_FEATURE', `"${calleeToken.value}" is not supported by this prototype.`)
       }
-      fail(calleeToken, 'E_UNKNOWN_FUNCTION', `Unknown function "${calleeToken.value}". Only sma() is available.`)
+      fail(
+        calleeToken,
+        'E_UNKNOWN_FUNCTION',
+        `Unknown function "${calleeToken.value}". Allowed functions are ${SUPPORTED_FUNCTIONS.map(name => `${name}()`).join(', ')}.`
+      )
     }
 
     expectPunct('(', 'an opening parenthesis')
@@ -289,10 +314,14 @@ export function parsePineLike (source: unknown): PineLikeParseResult {
     if (isPunct(peek(), '[')) {
       fail(peek(), 'E_UNSUPPORTED_FEATURE', 'Historical indexing such as `close[1]` is not supported.')
     }
+    // `length + 1` lands here too: the argument itself parsed, the operator did not.
+    if (peek().type === 'punct' && OPERATOR_PUNCTUATION.has(peek().value)) {
+      fail(peek(), 'E_UNSUPPORTED_FEATURE', `The operator "${peek().value}" is not supported; v1 has no expressions.`)
+    }
     expectPunct(')', 'a closing parenthesis')
 
     if (args.length !== 2) {
-      fail(calleeToken, 'E_ARITY', 'sma() takes exactly two arguments: sma(close, window).')
+      fail(calleeToken, 'E_ARITY', `${calleeToken.value}() takes exactly two arguments: ${calleeToken.value}(close, window).`)
     }
     const seriesArgument = args[0]
     const windowArgument = args[1]
@@ -300,10 +329,10 @@ export function parsePineLike (source: unknown): PineLikeParseResult {
       const token = seriesArgument.kind === 'identifier'
         ? { type: 'identifier' as const, value: seriesArgument.name, line: seriesArgument.line, column: seriesArgument.column }
         : { type: 'eof' as const, value: '', line: seriesArgument.line, column: seriesArgument.column }
-      fail(token, 'E_UNSUPPORTED_SERIES', 'Only the close series is available as the first argument of sma().')
+      fail(token, 'E_UNSUPPORTED_SERIES', 'Only the close series is available as the first argument of the indicator function.')
     }
     if (windowArgument.kind !== 'identifier') {
-      fail(calleeToken, 'E_UNSUPPORTED_ARGUMENT', 'The sma() window must be the declared constant, not a literal.')
+      fail(calleeToken, 'E_UNSUPPORTED_ARGUMENT', 'The window must be the declared constant, not a literal.')
     }
 
     expectPunct(')', 'a closing parenthesis')
@@ -361,6 +390,17 @@ export function parsePineLike (source: unknown): PineLikeParseResult {
         fail(token, 'E_UNSUPPORTED_FEATURE', 'Historical indexing such as `close[1]` is not supported.')
       }
 
+      if (token.type === 'punct' && OPERATOR_PUNCTUATION.has(token.value)) {
+        fail(token, 'E_UNSUPPORTED_FEATURE', `The operator "${token.value}" is not supported; v1 has no expressions.`)
+      }
+
+      // `close > 1` starts like a statement; the operator right after the name
+      // is what makes it an expression, so name that construct.
+      const next = peek(1)
+      if (token.type === 'identifier' && next.type === 'punct' && OPERATOR_PUNCTUATION.has(next.value)) {
+        fail(next, 'E_UNSUPPORTED_FEATURE', `The operator "${next.value}" is not supported; v1 has no expressions.`)
+      }
+
       fail(token, 'E_UNSUPPORTED_STATEMENT', `Unexpected token "${token.value}".`)
     }
 
@@ -375,7 +415,7 @@ export function parsePineLike (source: unknown): PineLikeParseResult {
     if (windowArgument.kind !== 'identifier') {
       // Unreachable after parsePlot(); kept so the narrowing is local and the
       // name comparison below cannot read a non-identifier node.
-      fail(peek(), 'E_UNSUPPORTED_ARGUMENT', 'The sma() window must be the declared constant.')
+      fail(peek(), 'E_UNSUPPORTED_ARGUMENT', 'The window must be the declared constant.')
     }
     if (windowArgument.name !== assignment.name) {
       fail(
@@ -385,7 +425,7 @@ export function parsePineLike (source: unknown): PineLikeParseResult {
       )
     }
 
-    return { kind: 'program', statements }
+    return { kind: 'program', languageVersion: PINE_LIKE_LANGUAGE_VERSION, statements }
   }
 
   try {

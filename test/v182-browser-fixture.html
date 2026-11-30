@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; }
+    #chart { width: 100%; height: 560px; }
+  </style>
+</head>
+<body>
+  <div id="chart"></div>
+  <script type="module">
+    import { KLineChartPro } from '/KLineChartPro/dist/klinecharts-pro.js'
+    import { registerIndicator } from 'klinecharts'
+    /*
+     * The prototype module is NOT a product bundle. `.browser-check/v182_check.py`
+     * builds it from `src/script/index.ts` with esbuild before launching the
+     * browser, so what runs here is the reviewed source and not a copy.
+     */
+    import * as pine from '/KLineChartPro/.browser-check/pine-like.prototype.js'
+
+    const errors = []
+    window.addEventListener('error', event => errors.push(String(event.message)))
+    window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+    // Proves the prototype never turns a script into text-turned-into-code: `eval`
+    // is wrapped before the first compile and must stay untouched for the run.
+    const evalCalls = []
+    const nativeEval = window.eval.bind(window)
+    window.eval = source => { evalCalls.push(String(source)); return nativeEval(source) }
+
+    const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+    const FUNCTIONS = ['sma', 'ema', 'rsi']
+    const NAME_OF = fn => pine.PINE_LIKE_NAME_PREFIX + fn.toUpperCase() + ' close'
+
+    /*
+     * 30 bars. `close` is a slow sine trend (`+0.9` per bar, 10-bar period,
+     * amplitude 15) around 44..94 plus a +/-4 zigzag, so:
+     *  - SMA(20) and EMA(20) differ by up to ~4.1 price units (~14px), because
+     *    the sine makes the two smoothers disagree instead of converging on a
+     *    straight ramp (where they would be identical in steady state);
+     *  - RSI(20) swings between ~48 and ~60 and every value stays inside the
+     *    candle range, so the price axis is decided by candles alone in all three
+     *    charts and one mapping can be fitted per chart;
+     *  - every bar has a real body and its wicks reach high/low, so the price
+     *    axis mapping is read from candle pixels alone.
+     * `open` is deliberately asymmetric (close + 12 before bar 15, + 24 after): a
+     * 20-bar mean of `open` is ~21 units away from the same statistic of `close`
+     * and RSI(open) is ~4.3 units away from RSI(close), so a script that reads the
+     * wrong field cannot pass by accident.
+     */
+    const createBar = index => {
+      const close = 56 + 15 * Math.sin(2 * Math.PI * index / 10) + 0.9 * index + (index % 2 === 0 ? 4 : -4)
+      const open = close + (index < 15 ? 12 : 24)
+      const high = Math.max(open, close) + 8 + (index % 3)
+      const low = Math.min(open, close) - 8 - (index % 3)
+      return { timestamp: 1700000000000 + index * 60000, open, high, low, close, volume: 100 + (index % 7) * 3 }
+    }
+
+    let DATA = Array.from({ length: 30 }, (_, index) => createBar(index))
+
+    let subscription = null
+    const historyCalls = []
+    const datafeed = {
+      searchSymbols: async () => [],
+      getHistoryKLineData: async (symbol, period, from, to) => {
+        historyCalls.push([from, to])
+        // The chart asks for a window around "now", while the fixture data is
+        // fixed at 2023. Only one contract can be honoured: "no more history on
+        // the left". Without this guard Core keeps paginating and appends the
+        // same bars again, which silently multiplies the series.
+        if (Number.isFinite(to) && to < DATA[0].timestamp) return []
+        return DATA.map(bar => ({ ...bar }))
+      },
+      subscribe: (symbol, period, callback) => { subscription = callback },
+      unsubscribe: () => { subscription = null }
+    }
+
+    const options = (mainIndicators) => ({
+      container: document.querySelector('#chart'),
+      symbol: { ticker: 'PINE', name: 'Pine-like fixture', pricePrecision: 2, volumePrecision: 0 },
+      period: PERIOD_1M,
+      chartType: 'candlestick',
+      locale: 'en-US',
+      theme: 'light',
+      datafeed,
+      mainIndicators,
+      subIndicators: ['VOL']
+    })
+
+    // Compile first, register second, construct third: the prototype only ever
+    // reaches the chart through Core's public `registerIndicator()`, and all
+    // three templates share that one path.
+    for (const fn of FUNCTIONS) {
+      const compiled = pine.compilePineLike(pine.PINE_LIKE_SAMPLES[fn])
+      if (!compiled.ok) errors.push(`sample ${fn} failed to compile: ${compiled.error.code}`)
+      else registerIndicator(pine.createPineLikeIndicatorTemplate(compiled.program))
+    }
+
+    let pro = new KLineChartPro(options(['MA', NAME_OF('sma')]))
+    let active = 'sma'
+
+    const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 120))
+
+    const mainCanvas = () => {
+      const canvases = [...document.querySelectorAll('#chart canvas')].filter(canvas => canvas.width > 0 && canvas.height > 0)
+      if (canvases.length === 0) return null
+      return canvases.reduce((tallest, canvas) => (canvas.height > (tallest?.height ?? 0) ? canvas : tallest), null)
+    }
+    const pixelsOf = () => {
+      const canvas = mainCanvas()
+      if (canvas === null) return null
+      const ctx = canvas.getContext('2d')
+      const { data: pixels } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      return { pixels, width: canvas.width, height: canvas.height }
+    }
+
+    // Pure colours: up wicks/bodies `#C80000`, down `#006400`; the prototype lines
+    // are magenta (sma), cyan (ema) and amber (rsi); every other line and mark is
+    // neutral grey. The candle canvas is transparent, so a pixel keeps its own
+    // alpha instead of blending with white.
+    const isUpInk = (r, g, b, a) => r > 140 && g < 40 && b < 40 && a > 100
+    const isDownInk = (r, g, b, a) => g > 60 && g < 140 && r < 40 && b < 40 && a > 100
+    const isCandleInk = (r, g, b, a) => isUpInk(r, g, b, a) || isDownInk(r, g, b, a)
+    const SCRIPT_INK = {
+      sma: (r, g, b, a) => r > 120 && b > 120 && g < 80 && a > 100,
+      ema: (r, g, b, a) => g > 120 && b > 120 && r < 80 && a > 100,
+      rsi: (r, g, b, a) => r > 150 && g > 110 && b < 80 && a > 100
+    }
+
+    const styleFixture = () => {
+      pro.setStyles({
+        yAxis: { size: 80 },
+        candle: {
+          bar: {
+            upColor: '#C80000', downColor: '#006400', noChangeColor: '#404040',
+            upBorderColor: '#C80000', downBorderColor: '#006400', noChangeBorderColor: '#404040',
+            upWickColor: '#C80000', downWickColor: '#006400', noChangeWickColor: '#404040'
+          },
+          priceMark: {
+            show: false,
+            high: { show: false, color: '#888888', textSize: 10, textFamily: 'sans-serif', textWeight: 'normal', textOffset: 5 },
+            low: { show: false, color: '#888888', textSize: 10, textFamily: 'sans-serif', textWeight: 'normal', textOffset: 5 },
+            last: {
+              show: false,
+              upColor: '#888888', downColor: '#888888', noChangeColor: '#888888',
+              line: { show: false }, text: { show: false }
+            }
+          }
+        },
+        indicator: {
+          lastValueMark: { show: false },
+          lines: [
+            { color: '#888888', size: 1, style: 'solid', smooth: false, dashedValue: [2, 2] },
+            { color: '#888888', size: 1, style: 'solid', smooth: false, dashedValue: [2, 2] },
+            { color: '#888888', size: 1, style: 'solid', smooth: false, dashedValue: [2, 2] },
+            { color: '#888888', size: 1, style: 'solid', smooth: false, dashedValue: [2, 2] },
+            { color: '#888888', size: 1, style: 'solid', smooth: false, dashedValue: [2, 2] }
+          ]
+        }
+      })
+    }
+
+    const drawing = () => pro.replaceDrawingObjects([{
+      name: 'segment',
+      groupId: 'drawing_tools',
+      paneId: 'candle_pane',
+      points: [{ timestamp: DATA[1].timestamp, value: 150 }, { timestamp: DATA[3].timestamp, value: 260 }],
+      visible: true,
+      lock: false,
+      mode: 'normal'
+    }])
+
+    /** One pass over the candle-pane canvas: candle extent and per-function ink rows. */
+    const profile = () => {
+      const image = pixelsOf()
+      if (image === null) return null
+      const { pixels, width, height } = image
+      const columns = new Array(width)
+      for (let x = 0; x < width; x++) {
+        let candleInk = 0
+        let top = -1
+        let bottom = -1
+        const script = { sma: { ink: 0, sum: 0, min: -1, max: -1 }, ema: { ink: 0, sum: 0, min: -1, max: -1 }, rsi: { ink: 0, sum: 0, min: -1, max: -1 } }
+        for (let y = 0; y < height; y++) {
+          const i = (y * width + x) * 4
+          const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2], a = pixels[i + 3]
+          if (a < 8) continue
+          if (isCandleInk(r, g, b, a)) {
+            candleInk++
+            if (top < 0) top = y
+            bottom = y
+          }
+          for (const fn of FUNCTIONS) {
+            if (!SCRIPT_INK[fn](r, g, b, a)) continue
+            const bucket = script[fn]
+            bucket.ink++
+            bucket.sum += y
+            if (bucket.min < 0) bucket.min = y
+            bucket.max = y
+          }
+        }
+        columns[x] = { x, candleInk, top, bottom, script }
+      }
+      return { columns, width, height }
+    }
+
+    const candles = () => {
+      const image = profile()
+      if (image === null) return []
+      const clusters = []
+      let current = null
+      image.columns.forEach(column => {
+        if (column.candleInk === 0) return
+        // A bar may lose a column to an indicator line drawn across its body, so
+        // clusters tolerate a two column hole and slivers narrower than a bar are
+        // dropped: one bar must never be read as two.
+        if (current === null || column.x - current.x2 > 2) {
+          current = { x1: column.x, x2: column.x, top: column.top, bottom: column.bottom }
+          clusters.push(current)
+        } else {
+          current.x2 = column.x
+          current.top = Math.min(current.top, column.top)
+          current.bottom = Math.max(current.bottom, column.bottom)
+        }
+      })
+      return clusters
+        .filter(cluster => cluster.x2 - cluster.x1 + 1 >= 3)
+        .map(cluster => ({
+          center: Math.round((cluster.x1 + cluster.x2) / 2),
+          top: cluster.top,
+          bottom: cluster.bottom,
+          width: cluster.x2 - cluster.x1 + 1
+        }))
+    }
+
+    const scriptColumns = (fn = active) => {
+      const image = profile()
+      if (image === null) return []
+      return image.columns
+        .filter(column => column.script[fn].ink > 0)
+        .map(column => ({
+          x: column.x,
+          y: column.script[fn].sum / column.script[fn].ink,
+          ink: column.script[fn].ink,
+          min: column.script[fn].min,
+          max: column.script[fn].max
+        }))
+    }
+
+    const allInk = () => {
+      const image = profile()
+      const totals = { candle: 0, sma: 0, ema: 0, rsi: 0 }
+      if (image === null) return totals
+      image.columns.forEach(column => {
+        totals.candle += column.candleInk
+        FUNCTIONS.forEach(fn => { totals[fn] += column.script[fn].ink })
+      })
+      return totals
+    }
+
+    const state = () => ({
+      active,
+      indicators: pro.exportIndicatorTemplates().map(template => template.name),
+      drawings: pro.getDrawingObjects().length,
+      visible: pro.getVisibleTimeRange(),
+      canvases: [...document.querySelectorAll('#chart canvas')].filter(canvas => canvas.height > 0).length
+    })
+
+    const deliver = async bar => {
+      if (subscription === null) return false
+      const index = DATA.findIndex(item => item.timestamp === bar.timestamp)
+      if (index >= 0) DATA[index] = { ...bar }
+      else DATA = [...DATA, { ...bar }]
+      // Clone so a later mutation of DATA cannot reach the bar Core received.
+      subscription({ ...bar })
+      await settle()
+      return true
+    }
+
+    const showScript = async fn => {
+      if (pro !== null) pro.destroy()
+      active = fn
+      const mainIndicators = fn === null ? ['MA'] : ['MA', NAME_OF(fn)]
+      pro = new KLineChartPro(options(mainIndicators))
+      await settle()
+      styleFixture()
+      await settle()
+      if (fn !== null) drawing()
+      await settle()
+      return state()
+    }
+
+    const astOf = source => {
+      const compiled = pine.compilePineLike(source)
+      if (!compiled.ok) return { ok: false, error: compiled.error }
+      const program = compiled.program
+      return {
+        ok: true,
+        languageVersion: program.languageVersion,
+        frozen: Object.isFrozen(program) && Object.isFrozen(program.statements),
+        statements: program.statements.length,
+        fn: pine.pineLikeFunctionOf(program),
+        name: pine.createPineLikeIndicatorTemplate(program).name,
+        json: JSON.parse(JSON.stringify(program))
+      }
+    }
+
+    const applyScript = async source => {
+      const compiled = pine.compilePineLike(source)
+      if (!compiled.ok) return { ok: false, error: compiled.error }
+      registerIndicator(pine.createPineLikeIndicatorTemplate(compiled.program))
+      return { ok: true, name: pine.PINE_LIKE_NAME_PREFIX + 'SMA close' }
+    }
+
+    const setScriptVisible = async visible => {
+      const applied = pro.applyIndicatorTemplate({ name: NAME_OF(active), calcParams: [20], visible, isMain: true })
+      await settle()
+      return applied
+    }
+
+    const screenshot = async () => {
+      const button = document.querySelector('button[aria-label="Screenshot"]')
+      button?.click()
+      await settle()
+      const image = document.querySelector('img[src^="data:image/jpeg"]')
+      return { clicked: !!button, exported: image?.getAttribute('src')?.startsWith('data:image/jpeg;base64,') ?? false }
+    }
+
+    await settle()
+    styleFixture()
+    await settle()
+    drawing()
+    await settle()
+
+    window.v182 = {
+      samples: () => ({ ...pine.PINE_LIKE_SAMPLES }),
+      names: () => Object.fromEntries(FUNCTIONS.map(fn => [fn, NAME_OF(fn)])),
+      colors: () => ({ ...pine.PINE_LIKE_LINE_COLORS }),
+      scriptName: () => NAME_OF(active),
+      active: () => active,
+      data: () => DATA.map(bar => ({ ...bar })),
+      candles,
+      scriptColumns,
+      ink: allInk,
+      state,
+      showScript,
+      astOf,
+      applyScript,
+      setScriptVisible,
+      compileOnly: source => pine.compilePineLike(source),
+      deliver,
+      screenshot,
+      resize: () => window.dispatchEvent(new Event('resize')),
+      workspace: () => pro.exportWorkspace(),
+      evalCalls: () => evalCalls.slice(),
+      errors: () => errors.slice(),
+      historyCount: () => historyCalls.length,
+      settle
+    }
+
+    document.body.dataset.ready = 'true'
+  </script>
+</body>
+</html>
