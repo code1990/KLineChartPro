@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; }
+    #chart { width: 100%; height: 620px; }
+  </style>
+</head>
+<body>
+  <div id="chart"></div>
+  <script type="module">
+    import { KLineChartPro } from '/KLineChartPro/dist/klinecharts-pro.js'
+
+    const errors = []
+    window.addEventListener('error', event => errors.push(String(event.message)))
+    window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+    const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+
+    /*
+     * 160 bars, not 40: with fewer bars than one screen the core asks for a
+     * forward page while the init callback is still on the stack, which leaves
+     * the Pro loading mask mounted (a pre-existing defect, documented in the
+     * route file). 160 bars fill the viewport, so no forward page is requested,
+     * the mask is removed, and real mouse events reach the chart.
+     *
+     * `close` is a slow sine trend with a +/-4 zigzag, so the four structure
+     * levels (200/165/130/95) all sit inside the visible price range and the
+     * candle mapping can be read from candle pixels alone. `open` is offset far
+     * enough that a wrong field cannot fit the same mapping.
+     */
+    const createBar = index => {
+      const close = 56 + 15 * Math.sin(2 * Math.PI * index / 10) + 0.9 * index + (index % 2 === 0 ? 4 : -4)
+      const open = close + 12
+      return {
+        timestamp: 1700000000000 + index * 60000,
+        open,
+        high: Math.max(open, close) + 8 + (index % 3),
+        low: Math.min(open, close) - 8 - (index % 3),
+        close,
+        volume: 100 + (index % 7) * 3
+      }
+    }
+
+    const DATA = Array.from({ length: 160 }, (_, index) => createBar(index))
+
+    let subscription = null
+    const datafeed = {
+      searchSymbols: async () => [],
+      getHistoryKLineData: async (symbol, period, from, to) => {
+        if (Number.isFinite(to) && to < DATA[0].timestamp) return []
+        return DATA.map(bar => ({ ...bar }))
+      },
+      subscribe: (symbol, period, callback) => { subscription = callback },
+      unsubscribe: () => { subscription = null }
+    }
+
+    /** Four facts: two directions x two kinds, confirmed and provisional each. */
+    const EVENTS = [
+      { id: 'bos-bull', kind: 'bos', direction: 'bullish', pivotTimestamp: DATA[80].timestamp, timestamp: DATA[110].timestamp, level: 200, confirmed: true },
+      { id: 'choch-bear', kind: 'choch', direction: 'bearish', pivotTimestamp: DATA[90].timestamp, timestamp: DATA[120].timestamp, level: 165, confirmed: false },
+      { id: 'choch-bull', kind: 'choch', direction: 'bullish', pivotTimestamp: DATA[100].timestamp, timestamp: DATA[130].timestamp, level: 130, confirmed: true },
+      { id: 'bos-bear', kind: 'bos', direction: 'bearish', pivotTimestamp: DATA[110].timestamp, timestamp: DATA[140].timestamp, level: 95, confirmed: false }
+    ]
+
+    const baseOptions = () => ({
+      container: document.querySelector('#chart'),
+      symbol: { ticker: 'F2', name: 'Structure fixture', pricePrecision: 2, volumePrecision: 0 },
+      period: PERIOD_1M,
+      chartType: 'candlestick',
+      locale: 'en-US',
+      theme: 'light',
+      datafeed,
+      mainIndicators: [],
+      subIndicators: []
+    })
+
+    let pro = null
+    const clicks = []
+    const chartClicks = []
+    let unsubscribeClick = null
+    let unsubscribeChartClick = null
+
+    const styleFixture = () => {
+      pro.setStyles({
+        yAxis: { size: 80 },
+        candle: {
+          bar: {
+            upColor: '#C80000', downColor: '#006400', noChangeColor: '#404040',
+            upBorderColor: '#C80000', downBorderColor: '#006400', noChangeBorderColor: '#404040',
+            upWickColor: '#C80000', downWickColor: '#006400', noChangeWickColor: '#404040'
+          },
+          priceMark: {
+            show: false,
+            high: { show: false, color: '#888888', textSize: 10, textFamily: 'sans-serif', textWeight: 'normal', textOffset: 5 },
+            low: { show: false, color: '#888888', textSize: 10, textFamily: 'sans-serif', textWeight: 'normal', textOffset: 5 },
+            last: {
+              show: false,
+              upColor: '#888888', downColor: '#888888', noChangeColor: '#888888',
+              line: { show: false }, text: { show: false }
+            }
+          }
+        }
+      })
+    }
+
+    const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 160))
+
+    const destroyInstance = () => {
+      unsubscribeClick?.()
+      unsubscribeChartClick?.()
+      unsubscribeClick = null
+      unsubscribeChartClick = null
+      if (pro !== null) pro.destroy()
+      pro = null
+      clicks.length = 0
+      chartClicks.length = 0
+    }
+
+    const attach = () => {
+      unsubscribeClick = pro.onStructureEventClick(event => clicks.push(event))
+      unsubscribeChartClick = pro.onChartEventClick(event => chartClicks.push(event))
+    }
+
+    const create = async (events = EVENTS) => {
+      destroyInstance()
+      document.querySelector('#chart').innerHTML = ''
+      pro = new KLineChartPro({ ...baseOptions(), structureEvents: events })
+      styleFixture()
+      attach()
+      await settle()
+      return true
+    }
+
+    const createWithoutEvents = async () => {
+      destroyInstance()
+      document.querySelector('#chart').innerHTML = ''
+      pro = new KLineChartPro(baseOptions())
+      styleFixture()
+      attach()
+      await settle()
+      return true
+    }
+
+    const setEvents = async events => {
+      const accepted = pro.setStructureEvents(events)
+      await settle()
+      return accepted
+    }
+
+    // --- pixel measurement -------------------------------------------------
+    // Candle ink is pure red/green (#C80000 / #006400). Structure ink is the
+    // fixed #089981 / #F23645; the two palettes cannot overlap at +/-12.
+    const BULL = [8, 153, 129]
+    const BEAR = [242, 54, 69]
+
+    const isNear = (r, g, b, target) => Math.abs(r - target[0]) <= 12 && Math.abs(g - target[1]) <= 12 && Math.abs(b - target[2]) <= 12
+
+    const isCandleInk = (r, g, b, a) => a > 100 && ((r > 140 && g < 40 && b < 40) || (g > 60 && g < 140 && r < 40 && b < 40))
+
+    const longCanvases = () => [...document.querySelectorAll('#chart canvas')]
+      .filter(canvas => canvas.width >= 400 && canvas.height >= 200)
+      .map(canvas => ({ canvas, rect: canvas.getBoundingClientRect() }))
+
+    /**
+     * Row scan of every drawing canvas. `rows` keeps the per-row ink count and
+     * x span; the caller groups them into lines (one row tall) and tags (a
+     * block about 14 rows tall).
+     */
+    const scan = () => longCanvases().map(({ canvas, rect }) => {
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)
+      const rows = []
+      const candleColumns = new Array(canvas.width).fill(0)
+      for (let y = 0; y < canvas.height; y++) {
+        let bull = 0, bear = 0, minX = -1, maxX = -1
+        for (let x = 0; x < canvas.width; x++) {
+          const i = (y * canvas.width + x) * 4
+          const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3]
+          if (a < 8) continue
+          if (isCandleInk(r, g, b, a)) candleColumns[x]++
+          if (isNear(r, g, b, BULL)) { bull++; if (minX < 0) minX = x; if (x > maxX) maxX = x }
+          else if (isNear(r, g, b, BEAR)) { bear++; if (minX < 0) minX = x; if (x > maxX) maxX = x }
+        }
+        if (bull > 0 || bear > 0) rows.push({ y, kind: bull >= bear ? 'bull' : 'bear', ink: bull + bear, minX, maxX })
+      }
+      return { w: canvas.width, h: canvas.height, left: rect.left, top: rect.top, rows, candleColumns }
+    })
+
+    /** Groups adjacent rows of the same kind into a block. */
+    const blocks = (canvas) => {
+      const out = []
+      let current = null
+      canvas.rows.forEach(row => {
+        if (current === null || row.y - current.y2 > 1 || row.kind !== current.kind) {
+          current = { kind: row.kind, y1: row.y, y2: row.y, minX: row.minX, maxX: row.maxX, ink: row.ink, rows: 1 }
+          out.push(current)
+        } else {
+          current.y2 = row.y
+          current.minX = Math.min(current.minX, row.minX)
+          current.maxX = Math.max(current.maxX, row.maxX)
+          current.ink += row.ink
+          current.rows++
+        }
+      })
+      return out
+    }
+
+    /**
+     * Everything the checks need, measured on the drawing canvas only:
+     * `lines` are one-row blocks with a wide span, `tags` are blocks at least
+     * 10 rows tall sitting above a line of the same colour.
+     */
+    const structure = () => {
+      const canvases = scan()
+      // The chart pane canvas is the first long canvas; the overlay canvas is
+      // the last one that also carries structure ink.
+      const withInk = canvases.filter(canvas => canvas.rows.length > 0)
+      const canvas = withInk.length === 0 ? canvases[0] : withInk[withInk.length - 1]
+      const all = blocks(canvas)
+      const lines = all.filter(block => block.rows <= 3 && block.ink >= 80)
+      const tags = all.filter(block => block.rows >= 9)
+      return {
+        canvas: { w: canvas.w, h: canvas.h, left: canvas.left, top: canvas.top },
+        lines: lines.map(({ kind, y1, y2, minX, maxX, ink }) => ({ kind, y: (y1 + y2) / 2, y1, y2, minX, maxX, ink })),
+        tags: tags.map(({ kind, y1, y2, minX, maxX, ink }) => ({ kind, y: (y1 + y2) / 2, y1, y2, minX, maxX, ink, centerX: (minX + maxX) / 2 })),
+        ink: { bull: lines.filter(line => line.kind === 'bull').reduce((sum, line) => sum + line.ink, 0), bear: lines.filter(line => line.kind === 'bear').reduce((sum, line) => sum + line.ink, 0) }
+      }
+    }
+
+    /** Candle clusters, used to locate the bar centre of an event timestamp. */
+    const candles = () => {
+      const canvases = scan()
+      const canvas = canvases[0]
+      const clusters = []
+      let current = null
+      canvas.candleColumns.forEach((ink, x) => {
+        if (ink === 0) return
+        if (current === null || x - current.x2 > 2) {
+          current = { x1: x, x2: x }
+          clusters.push(current)
+        } else {
+          current.x2 = x
+        }
+      })
+      return clusters.filter(cluster => cluster.x2 - cluster.x1 + 1 >= 3).map(cluster => ({ center: Math.round((cluster.x1 + cluster.x2) / 2) }))
+    }
+
+    const workspace = () => pro.exportWorkspace()
+
+    const screenshotJpeg = async () => {
+      const button = document.querySelector('button[aria-label="Screenshot"]')
+      if (button === null) return ''
+      button.click()
+      const deadline = performance.now() + 3000
+      while (performance.now() < deadline) {
+        const image = [...document.querySelectorAll('img')].find(node => node.src.startsWith('data:image/jpeg'))
+        if (image !== undefined && image.src.length > 1000) return image.src
+        await new Promise(resolve => setTimeout(resolve, 30))
+      }
+      return ''
+    }
+
+    /** Decodes the exported JPEG and counts structure-coloured pixels in it. */
+    const jpegStructureInk = async () => {
+      const url = await screenshotJpeg()
+      if (url === '') return { bytes: 0, bull: 0, bear: 0 }
+      const bitmap = await new Promise(resolve => {
+        const image = new Image()
+        image.onload = () => resolve(image)
+        image.onerror = () => resolve(null)
+        image.src = url
+      })
+      if (bitmap === null) return { bytes: url.length, bull: 0, bear: 0 }
+      const canvas = document.createElement('canvas')
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      const context = canvas.getContext('2d')
+      context.drawImage(bitmap, 0, 0)
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+      let bull = 0, bear = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 40) continue
+        if (isNear(data[i], data[i + 1], data[i + 2], BULL)) bull++
+        else if (isNear(data[i], data[i + 1], data[i + 2], BEAR)) bear++
+      }
+      return { bytes: url.length, bull, bear, width: canvas.width, height: canvas.height }
+    }
+
+    const drawingObjects = () => pro.getDrawingObjects()
+    const drawingOverlays = () => pro.exportDrawingObjects()
+
+    const segment = (id) => ({
+      name: 'segment',
+      groupId: 'drawing_tools',
+      paneId: 'candle_pane',
+      points: [{ timestamp: DATA[60].timestamp, value: 140 }, { timestamp: DATA[70].timestamp, value: 180 }],
+      visible: true,
+      lock: false,
+      mode: 'normal',
+      styles: null,
+      extendData: null
+    })
+
+    window.f2 = {
+      create,
+      createWithoutEvents,
+      setEvents,
+      destroy: destroyInstance,
+      events: () => pro === null ? [] : pro.getStructureEvents(),
+      workspace,
+      importWorkspace: value => pro.importWorkspace(value),
+      canvas: () => structure(),
+      candles,
+      clicks: () => clicks.slice(),
+      chartClicks: () => chartClicks.slice(),
+      clearClicks: () => { clicks.length = 0; chartClicks.length = 0 },
+      unsubscribeStructureClick: () => { unsubscribeClick?.(); unsubscribeClick = null },
+      subscribeStructureClick: () => {
+        unsubscribeClick?.()
+        unsubscribeClick = pro === null ? null : pro.onStructureEventClick(event => clicks.push(event))
+      },
+      eventList: () => EVENTS.map(event => ({ ...event })),
+      data: () => DATA.map(bar => ({ ...bar })),
+      drawingObjects,
+      drawingOverlays,
+      replaceDrawingObjects: overlays => pro.replaceDrawingObjects(overlays),
+      segment,
+      jpegStructureInk,
+      loadingVisible: () => document.querySelector('.klinecharts-pro-loading') !== null,
+      setChartEvents: events => pro.setChartEvents(events),
+      chartEvents: () => pro.getChartEvents(),
+      resize: () => window.dispatchEvent(new Event('resize')),
+      errors: () => errors.slice(),
+      settle
+    }
+
+    await create()
+    document.body.dataset.ready = 'true'
+  </script>
+</body>
+</html>
