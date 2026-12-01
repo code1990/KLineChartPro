@@ -28,6 +28,23 @@
     const nativeEval = window.eval.bind(window)
     window.eval = source => { evalCalls.push(String(source)); return nativeEval(source) }
 
+    // Counts live interval handles: the F1 status panel must own exactly one
+    // while declarations exist and release it on remove/destroy, and a leaked
+    // polling timer would otherwise be invisible in a screenshot-only check.
+    const intervalIds = new Set()
+    const nativeSetInterval = window.setInterval.bind(window)
+    const nativeClearInterval = window.clearInterval.bind(window)
+    window.setInterval = (handler, timeout, ...args) => {
+      const id = nativeSetInterval(handler, timeout, ...args)
+      intervalIds.add(id)
+      return id
+    }
+    window.clearInterval = id => {
+      intervalIds.delete(id)
+      nativeClearInterval(id)
+    }
+
+
     const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
     const FUNCTIONS = ['sma', 'ema', 'rsi']
 
@@ -84,6 +101,13 @@
       locale: 'en-US',
       theme: 'light',
       datafeed,
+      // The status panel must coexist with the existing Core Canvas legend.
+      // Pine-like templates expose these stable display names as `shortName`.
+      option: { legend: { show: true, data: [
+        { type: 'indicator', name: 'Pine: SMA close' },
+        { type: 'indicator', name: 'Pine: EMA close' },
+        { type: 'indicator', name: 'Pine: RSI close' }
+      ] } },
       mainIndicators: [],
       subIndicators: []
     })
@@ -142,15 +166,26 @@
       pro = null
     }
 
-    const create = async (declarations = DECLARATIONS) => {
+    const create = async (declarations = DECLARATIONS, options = {}) => {
       destroyInstance()
       document.querySelector('#chart').innerHTML = ''
-      pro = new KLineChartPro({ ...baseOptions(), pineLikeScripts: declarations })
-      styleFixture()
-      const statuses = await waitStatuses(declarations.length)
-      await settle()
-      return statuses
+      // `worker: false` removes the global for the whole creation, so the
+      // runtime really takes its documented `E_UNAVAILABLE` path instead of a
+      // mocked failure. The original is restored before returning.
+      const nativeWorker = window.Worker
+      if (options.worker === false) window.Worker = undefined
+      try {
+        pro = new KLineChartPro({ ...baseOptions(), pineLikeScripts: declarations })
+        styleFixture()
+        const statuses = await waitStatuses(declarations.length)
+        await settle()
+        return statuses
+      } finally {
+        if (options.worker === false) window.Worker = nativeWorker
+      }
     }
+
+    const setScriptsNow = declarations => pro.setPineLikeScripts(declarations)
 
     const setScripts = async (declarations) => {
       const accepted = pro.setPineLikeScripts(declarations)
@@ -173,9 +208,21 @@
       rsi: (r, g, b, a) => a > 60 && r > 150 && g > 110 && b < 80
     }
 
+    /**
+     * The candle pane canvas. The Core legend renders into its own chart-sized
+     * canvas on top, so the tallest canvas is not necessarily the one holding
+     * the candles; pick the first canvas that actually carries candle ink and
+     * fall back to the tallest one when no candle has been drawn yet.
+     */
     const mainCanvas = () => {
       const canvases = [...document.querySelectorAll('#chart canvas')].filter(canvas => canvas.width > 0 && canvas.height > 0)
       if (canvases.length === 0) return null
+      for (const canvas of canvases) {
+        const { data: pixels } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)
+        for (let index = 0; index < pixels.length; index += 4) {
+          if (isCandleInk(pixels[index], pixels[index + 1], pixels[index + 2], pixels[index + 3])) return canvas
+        }
+      }
       return canvases.reduce((tallest, canvas) => (canvas.height > (tallest?.height ?? 0) ? canvas : tallest), null)
     }
 
@@ -283,6 +330,69 @@
       return true
     }
 
+    // --- F1 read-only status panel -----------------------------------------
+    const panelNode = () => document.querySelector('.klinecharts-pro-pine-like-script-panel')
+
+    const panelRows = () => [...document.querySelectorAll('.klinecharts-pro-pine-like-script-panel .script-item')].map(row => ({
+      id: row.querySelector('.script-id')?.textContent ?? '',
+      state: row.dataset.state ?? '',
+      detail: row.querySelector('.script-detail')?.textContent ?? ''
+    }))
+
+    const panelRect = () => {
+      const node = panelNode()
+      if (node === null) return null
+      const rect = node.getBoundingClientRect()
+      const content = document.querySelector('.klinecharts-pro-content').getBoundingClientRect()
+      return {
+        left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+        width: rect.width, height: rect.height,
+        contentLeft: content.left, contentTop: content.top,
+        contentRight: content.right, contentBottom: content.bottom,
+        scrollWidth: node.scrollWidth, clientWidth: node.clientWidth,
+        pointerEvents: getComputedStyle(node).pointerEvents
+      }
+    }
+
+    /**
+     * Ink in the top-left corner of the main canvas, where the Core legend is
+     * drawn. The legend uses Core's default light-theme text colour (#76808F),
+     * so counting that exact colour separates legend text from candles
+     * (pure red/green) and script lines (magenta/cyan/amber).
+     */
+    const legendInk = () => {
+      const canvases = [...document.querySelectorAll('#chart canvas')].filter(canvas => canvas.width >= 500 && canvas.height >= 300)
+      let count = 0
+      for (const canvas of canvases) {
+        const width = Math.min(360, canvas.width)
+        const height = Math.min(60, canvas.height)
+        const { data: pixels } = canvas.getContext('2d').getImageData(0, 0, width, height)
+        for (let index = 0; index < pixels.length; index += 4) {
+          if (pixels[index + 3] < 60) continue
+          if (Math.abs(pixels[index] - 118) <= 12 && Math.abs(pixels[index + 1] - 128) <= 12 && Math.abs(pixels[index + 2] - 143) <= 12) count++
+        }
+      }
+      return count
+    }
+
+    /**
+     * CSS-pixel box of the legend strip. The legend is Canvas text, so the only
+     * honest coexistence check is "drawn" (ink above) plus "not covered" (no
+     * intersection with the DOM panel).
+     */
+    const legendStrip = () => {
+      const canvas = mainCanvas()
+      if (canvas === null) return null
+      const rect = canvas.getBoundingClientRect()
+      const scaleX = rect.width / canvas.width
+      const scaleY = rect.height / canvas.height
+      return {
+        left: rect.left, top: rect.top,
+        right: rect.left + 360 * scaleX,
+        bottom: rect.top + 60 * scaleY
+      }
+    }
+
     const screenshotJpeg = async () => {
       const button = document.querySelector('button[aria-label="Screenshot"]')
       if (button === null) return ''
@@ -299,6 +409,7 @@
     window.v183 = {
       create,
       setScripts,
+      setScriptsNow,
       destroy: destroyInstance,
       statuses: () => pro === null ? [] : pro.getPineLikeScriptStatuses(),
       scripts: () => pro === null ? [] : pro.getPineLikeScripts(),
@@ -312,6 +423,12 @@
       scriptColumns,
       ink,
       screenshotJpeg,
+      panelExists: () => panelNode() !== null,
+      panelRows,
+      panelRect,
+      legendInk,
+      legendStrip,
+      intervals: () => intervalIds.size,
       resize: () => window.dispatchEvent(new Event('resize')),
       evalCalls: () => evalCalls.slice(),
       errors: () => errors.slice(),

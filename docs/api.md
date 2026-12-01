@@ -35,6 +35,8 @@ new KLineChartPro(
 + `timezone` 时区
 + `mainIndicators` 主图指标
 + `subIndicators` 副图指标
++ `structureEvents` 宿主提供的 BoS/ChoCH 结构事实；整体校验，任一事件非法时构造函数抛错。详见 `setStructureEvents`。
++ `mtfScanResults` 宿主已完成的多周期扫描结果；整体校验，任一行非法时构造函数抛错。详见 `setMtfScanResults`。
 + `pineLikeScripts` 宿主导入的受限 v1 指标脚本声明；整体校验，任一脚本非法时构造函数抛错。详见 `setPineLikeScripts`。
 + `datafeed` 行情数据源。切换 `symbol`/`period`、触发内部数据重置的公开操作或 `destroy()` 时 Pro 会先调用 `unsubscribe()`；此后数据源再通过旧回调推送的 bar（包括迟到的一次）会被忽略，既不写入当前图表也不评估告警，因此无需额外的取消令牌。
 + `exportIndicatorTemplates()` 导出当前已存在指标的模板列表。模板仅包含名称、计算参数、可见状态和主图/副图位置，可直接 JSON 序列化。

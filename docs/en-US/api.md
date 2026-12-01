@@ -35,6 +35,8 @@ new KLineChartPro(
 + `timezone` Timezone
 + `mainIndicators` Main indicators
 + `subIndicators` Sub indicators
++ `structureEvents` BoS/ChoCH structure facts supplied by the host; validated as a whole, so an invalid entry makes the constructor throw. See `setStructureEvents`.
++ `mtfScanResults` Completed multi-timeframe scan rows supplied by the host; validated as a whole, so an invalid row makes the constructor throw. See `setMtfScanResults`.
 + `pineLikeScripts` Restricted version-1 indicator script declarations supplied by the host; validated as a whole, so an invalid entry makes the constructor throw. See `setPineLikeScripts`.
 + `datafeed` Market data source. Pro calls `unsubscribe()` before a `symbol`/`period` switch, a public operation that triggers an internal data reset, or `destroy()`; any bar the source still pushes through the old callback afterwards (including a late first push) is ignored — it is neither written to the current chart nor used to evaluate alerts, so no extra cancellation token is needed.
 + `exportIndicatorTemplates()` Exports templates for the indicators currently on the chart. A template contains only the name, calculation parameters, visibility, and main/sub-pane placement, so it can be JSON serialized.
