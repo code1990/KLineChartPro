@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; }
+    #chart { width: 100%; height: 620px; }
+  </style>
+</head>
+<body>
+  <div id="chart"></div>
+  <script type="module">
+    import { KLineChartPro } from '/KLineChartPro/dist/klinecharts-pro.js'
+
+    const errors = []
+    window.addEventListener('error', event => errors.push(String(event.message)))
+    window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+    // The scanner is a projection of host data: it must schedule nothing. Any
+    // interval that survives a rebuild would show up here.
+    const liveIntervals = new Set()
+    const rawSetInterval = window.setInterval.bind(window)
+    const rawClearInterval = window.clearInterval.bind(window)
+    window.setInterval = (...args) => {
+      const id = rawSetInterval(...args)
+      liveIntervals.add(id)
+      return id
+    }
+    window.clearInterval = id => {
+      liveIntervals.delete(id)
+      return rawClearInterval(id)
+    }
+
+    const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+
+    /*
+     * 160 bars, same as the F2 fixture: with fewer bars than one screen the
+     * core asks for a forward page while the init callback is still on the
+     * stack, which leaves the Pro loading mask mounted (a pre-existing defect
+     * documented in the route file). 160 bars fill the viewport, so the mask is
+     * removed and real mouse events reach the chart and the scanner.
+     */
+    const createBar = index => {
+      const close = 56 + 15 * Math.sin(2 * Math.PI * index / 10) + 0.9 * index + (index % 2 === 0 ? 4 : -4)
+      const open = close + 12
+      return {
+        timestamp: 1700000000000 + index * 60000,
+        open,
+        high: Math.max(open, close) + 8 + (index % 3),
+        low: Math.min(open, close) - 8 - (index % 3),
+        close,
+        volume: 100 + (index % 7) * 3
+      }
+    }
+
+    const DATA = Array.from({ length: 160 }, (_, index) => createBar(index))
+
+    let subscription = null
+    const datafeed = {
+      searchSymbols: async () => [],
+      getHistoryKLineData: async (symbol, period, from, to) => {
+        if (Number.isFinite(to) && to < DATA[0].timestamp) return []
+        return DATA.map(bar => ({ ...bar }))
+      },
+      subscribe: (symbol, period, callback) => { subscription = callback },
+      unsubscribe: () => { subscription = null }
+    }
+
+    const at = (hour, minute, second) => new Date(2026, 11, 1, hour, minute, second).getTime()
+
+    /** Six rows: every trend and every status, in a deliberate non-sorted order. */
+    const ROWS = [
+      { id: 'btc-4h', symbol: 'BTCUSDT', timeframe: '4H', trend: 'bullish', status: 'ready', updatedAt: at(9, 5, 7) },
+      { id: 'eth-1h', symbol: 'ETHUSDT', timeframe: '1H', trend: 'bearish', status: 'ready', updatedAt: at(9, 6, 0) },
+      { id: 'sol-15m', symbol: 'SOLUSDT', timeframe: '15m', trend: 'neutral', status: 'stale', updatedAt: at(8, 58, 42) },
+      { id: 'xrp-1d', symbol: 'XRPUSDT', timeframe: '1D', trend: 'bullish', status: 'loading', updatedAt: at(9, 0, 0) },
+      { id: 'ada-5m', symbol: 'ADAUSDT', timeframe: '5m', trend: 'bearish', status: 'error', updatedAt: at(9, 4, 12) },
+      { id: 'dot-1w', symbol: 'DOTUSDT', timeframe: '1W', trend: 'neutral', status: 'ready', updatedAt: at(9, 5, 30) }
+    ]
+
+    const baseOptions = (locale = 'en-US') => ({
+      container: document.querySelector('#chart'),
+      symbol: { ticker: 'F3', name: 'MTF fixture', pricePrecision: 2, volumePrecision: 0 },
+      period: PERIOD_1M,
+      chartType: 'candlestick',
+      locale,
+      theme: 'light',
+      datafeed,
+      mainIndicators: [],
+      subIndicators: []
+    })
+
+    let pro = null
+    const clicks = []
+    let unsubscribeClick = null
+
+    const styleFixture = () => {
+      pro.setStyles({
+        yAxis: { size: 80 },
+        candle: {
+          bar: {
+            upColor: '#C80000', downColor: '#006400', noChangeColor: '#404040',
+            upBorderColor: '#C80000', downBorderColor: '#006400', noChangeBorderColor: '#404040',
+            upWickColor: '#C80000', downWickColor: '#006400', noChangeWickColor: '#404040'
+          },
+          priceMark: {
+            show: false,
+            high: { show: false, color: '#888888', textSize: 10, textFamily: 'sans-serif', textWeight: 'normal', textOffset: 5 },
+            low: { show: false, color: '#888888', textSize: 10, textFamily: 'sans-serif', textWeight: 'normal', textOffset: 5 },
+            last: {
+              show: false,
+              upColor: '#888888', downColor: '#888888', noChangeColor: '#888888',
+              line: { show: false }, text: { show: false }
+            }
+          }
+        }
+      })
+    }
+
+    const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 160))
+
+    const destroyInstance = () => {
+      unsubscribeClick?.()
+      unsubscribeClick = null
+      if (pro !== null) pro.destroy()
+      pro = null
+      clicks.length = 0
+    }
+
+    const create = async (results = ROWS, locale = 'en-US') => {
+      destroyInstance()
+      document.querySelector('#chart').innerHTML = ''
+      pro = new KLineChartPro({ ...baseOptions(locale), mtfScanResults: results })
+      styleFixture()
+      unsubscribeClick = pro.onMtfScanResultClick(result => clicks.push(result))
+      await settle()
+      return true
+    }
+
+    const createWithoutResults = async () => {
+      destroyInstance()
+      document.querySelector('#chart').innerHTML = ''
+      pro = new KLineChartPro(baseOptions())
+      styleFixture()
+      unsubscribeClick = pro.onMtfScanResultClick(result => clicks.push(result))
+      await settle()
+      return true
+    }
+
+    const rect = node => {
+      if (node === null) return null
+      const box = node.getBoundingClientRect()
+      return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+    }
+
+    const longCanvases = () => [...document.querySelectorAll('#chart canvas')]
+      .filter(canvas => canvas.width >= 400 && canvas.height >= 200)
+
+    /** Everything the checks need, measured on the live DOM. */
+    const layout = () => {
+      const content = document.querySelector('.klinecharts-pro-content')
+      const widget = document.querySelector('.klinecharts-pro-widget')
+      const panel = document.querySelector('.klinecharts-pro-mtf-scanner')
+      const rows = [...document.querySelectorAll('.scanner-row-button')]
+      const canvases = longCanvases()
+      const primary = canvases.length === 0 ? null : canvases[0]
+      const rowsBox = document.querySelector('.scanner-rows')
+      return {
+        content: rect(content),
+        contentAttr: content?.getAttribute('data-mtf-scanner') ?? null,
+        widget: rect(widget),
+        widgetWidth: widget === null ? 0 : widget.clientWidth,
+        widgetHeight: widget === null ? 0 : widget.clientHeight,
+        panel: rect(panel),
+        panelLayout: panel?.getAttribute('data-layout') ?? null,
+        panelInsideContent: panel !== null && content !== null && panel.parentElement === content,
+        panelOverflow: panel === null ? null : getComputedStyle(panel).overflow,
+        panelPosition: panel === null ? null : getComputedStyle(panel).position,
+        rows: rows.length,
+        rowTexts: rows.map(row => [...row.querySelectorAll('.scanner-cell')].map(cell => cell.textContent ?? '')),
+        rowStatuses: rows.map(row => row.getAttribute('data-status')),
+        rowTrends: rows.map(row => row.getAttribute('data-trend')),
+        trendColors: rows.map(row => getComputedStyle(row.querySelector('.trend')).color),
+        statusColors: rows.map(row => getComputedStyle(row.querySelector('.status')).color),
+        headCells: [...document.querySelectorAll('.scanner-head .scanner-cell')].map(cell => cell.textContent ?? ''),
+        count: document.querySelector('.scanner-count')?.textContent ?? null,
+        title: document.querySelector('.scanner-title-text')?.textContent ?? null,
+        toggle: (() => {
+          const button = document.querySelector('.scanner-toggle')
+          return button === null ? null : { expanded: button.getAttribute('aria-expanded'), label: button.getAttribute('aria-label'), rect: rect(button) }
+        })(),
+        rowsBox: rowsBox === null ? null : { scrollHeight: rowsBox.scrollHeight, clientHeight: rowsBox.clientHeight, overflowY: getComputedStyle(rowsBox).overflowY },
+        chart: primary === null ? null : { width: primary.clientWidth, height: primary.clientHeight, cssWidth: primary.width, ...rect(primary) },
+        canvasCount: document.querySelectorAll('#chart canvas').length
+      }
+    }
+
+    const rowRects = () => [...document.querySelectorAll('.scanner-row-button')].map(button => {
+      const box = button.getBoundingClientRect()
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2, text: button.textContent ?? '' }
+    })
+
+    const screenshotJpeg = async () => {
+      const button = document.querySelector('button[aria-label="Screenshot"]')
+      if (button === null) return ''
+      button.click()
+      const deadline = performance.now() + 3000
+      while (performance.now() < deadline) {
+        const image = [...document.querySelectorAll('img')].find(node => node.src.startsWith('data:image/jpeg'))
+        if (image !== undefined && image.src.length > 1000) return image.src
+        await new Promise(resolve => setTimeout(resolve, 30))
+      }
+      return ''
+    }
+
+    /** Decodes the exported picture: it must contain the chart, never the panel. */
+    const jpegSize = async () => {
+      const url = await screenshotJpeg()
+      if (url === '') return { bytes: 0, width: 0, height: 0 }
+      const bitmap = await new Promise(resolve => {
+        const image = new Image()
+        image.onload = () => resolve(image)
+        image.onerror = () => resolve(null)
+        image.src = url
+      })
+      if (bitmap === null) return { bytes: url.length, width: 0, height: 0 }
+      return { bytes: url.length, width: bitmap.width, height: bitmap.height }
+    }
+
+    const manyRows = count => Array.from({ length: count }, (_, index) => ({
+      id: `row-${index}`,
+      symbol: `SYM${String(index).padStart(2, '0')}`,
+      timeframe: index % 2 === 0 ? '1H' : '4H',
+      trend: ['bullish', 'bearish', 'neutral'][index % 3],
+      status: ['ready', 'loading', 'stale', 'error'][index % 4],
+      updatedAt: at(9, index % 60, 0)
+    }))
+
+    window.f3 = {
+      create,
+      createWithoutResults,
+      setResults: list => pro.setMtfScanResults(list),
+      setResultsRaw: value => pro.setMtfScanResults(value),
+      results: () => pro.getMtfScanResults(),
+      rowList: () => ROWS.map(row => ({ ...row })),
+      manyRows,
+      workspace: () => pro.exportWorkspace(),
+      importWorkspace: value => pro.importWorkspace(value),
+      layout,
+      rowRects,
+      toggleRect: () => rect(document.querySelector('.scanner-toggle')),
+      clicks: () => clicks.slice(),
+      clearClicks: () => { clicks.length = 0 },
+      unsubscribeClick: () => { unsubscribeClick?.(); unsubscribeClick = null },
+      subscribeClick: () => {
+        unsubscribeClick?.()
+        unsubscribeClick = pro === null ? null : pro.onMtfScanResultClick(result => clicks.push(result))
+      },
+      focusRow: index => { document.querySelectorAll('.scanner-row-button')[index]?.focus() },
+      focusToggle: () => { document.querySelector('.scanner-toggle')?.focus() },
+      activeElement: () => {
+        const node = document.activeElement
+        return node === null ? null : { tag: node.tagName, cls: node.className, text: node.textContent ?? '' }
+      },
+      jpegSize,
+      destroy: destroyInstance,
+      resize: () => window.dispatchEvent(new Event('resize')),
+      intervals: () => liveIntervals.size,
+      errors: () => errors.slice(),
+      settle
+    }
+
+    await create()
+    document.body.dataset.ready = 'true'
+  </script>
+</body>
+</html>

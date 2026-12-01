@@ -23,6 +23,8 @@ import type { ChartType } from './chart-type'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-alert'
+import type { StructureEvent, StructureEventClickCallback } from './structure-event'
+import type { MtfScanResult, MtfScanResultClickCallback } from './mtf-scan'
 import type { PineLikeScriptDeclaration } from './script/declaration'
 import type { PineLikeScriptStatus } from './script/runtime'
 
@@ -211,6 +213,18 @@ export interface ChartProOptions {
   subIndicators?: string[]
   datafeed: Datafeed
   /**
+   * Host-declared BoS/ChoCH facts to draw as a read-only structure layer.
+   * Validated as a whole: an invalid list is rejected (the constructor throws,
+   * `setStructureEvents` returns `false`) instead of drawing the valid part.
+   */
+  structureEvents?: StructureEvent[]
+  /**
+   * Host-completed multi-timeframe scan rows to show in the read-only scanner.
+   * Validated as a whole: an invalid list is rejected (the constructor throws,
+   * `setMtfScanResults` returns `false`) instead of showing a partial scan.
+   */
+  mtfScanResults?: MtfScanResult[]
+  /**
    * Restricted version-1 Pine-like scripts to draw. Validated as a whole: an
    * invalid list is rejected (the constructor throws, `setPineLikeScripts`
    * returns `false`) instead of applying the valid part.
@@ -278,6 +292,12 @@ export interface ChartPro {
   setPineLikeScripts(declarations: PineLikeScriptDeclaration[]): boolean
   getPineLikeScripts(): PineLikeScriptDeclaration[]
   getPineLikeScriptStatuses(): PineLikeScriptStatus[]
+  setStructureEvents(events: StructureEvent[]): boolean
+  getStructureEvents(): StructureEvent[]
+  onStructureEventClick(callback: StructureEventClickCallback): () => void
+  setMtfScanResults(results: MtfScanResult[]): boolean
+  getMtfScanResults(): MtfScanResult[]
+  onMtfScanResultClick(callback: MtfScanResultClickCallback): () => void
   setChartEvents(events: ChartEvent[]): void
   getChartEvents(): ChartEvent[]
   onChartEventClick(callback: ChartEventClickCallback): () => void

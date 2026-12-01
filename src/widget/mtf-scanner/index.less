@@ -1,0 +1,217 @@
+@import (reference) '../../base.less';
+
+/*
+ * Read-only MTF scanner.
+ *
+ * It never floats over the chart: the chart is resized instead, so the price
+ * axis stays visible and no candle is covered. Three layouts, all driven by
+ * `data-layout` on the panel and `data-mtf-scanner` on the chart content:
+ *
+ *   side   - a column on the right, the chart loses that width
+ *   bottom - a block under the chart, used when the container is narrow
+ *   strip  - the collapsed header only, the chart loses 30px of height
+ */
+@mtf-scanner-width: 248px;
+@mtf-scanner-bottom-height: 38%;
+@mtf-scanner-strip-height: 30px;
+@mtf-scanner-header-height: 28px;
+@mtf-scanner-trend-bullish: #089981;
+@mtf-scanner-trend-bearish: #f23645;
+@mtf-scanner-status-stale: #d97706;
+@mtf-scanner-status-error: #e5484d;
+
+// ---------------------------------------------------------------- chart box
+.klinecharts-pro-content[data-mtf-scanner="side"] {
+  .klinecharts-pro-widget {
+    width: calc(100% - @drawing-bar-width - @mtf-scanner-width);
+  }
+  .klinecharts-pro-widget[data-drawing-bar-visible="false"] {
+    width: calc(100% - @mtf-scanner-width);
+  }
+}
+
+.klinecharts-pro-content[data-mtf-scanner="bottom"] {
+  .klinecharts-pro-widget {
+    height: calc(100% - clamp(120px, @mtf-scanner-bottom-height, 320px));
+  }
+}
+
+.klinecharts-pro-content[data-mtf-scanner="strip"] {
+  .klinecharts-pro-widget {
+    height: calc(100% - @mtf-scanner-strip-height);
+  }
+}
+
+// ------------------------------------------------------------------- panel
+.klinecharts-pro-mtf-scanner {
+  position: absolute;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--klinecharts-pro-background-color);
+  color: var(--klinecharts-pro-text-color);
+  font-size: 11px;
+  line-height: 16px;
+  &[data-layout="side"] {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: @mtf-scanner-width;
+    border-left: solid 1px var(--klinecharts-pro-border-color);
+  }
+  &[data-layout="bottom"],
+  &[data-layout="strip"] {
+    left: @drawing-bar-width;
+    right: 0;
+    bottom: 0;
+    border-top: solid 1px var(--klinecharts-pro-border-color);
+  }
+  &[data-layout="bottom"] {
+    height: clamp(120px, @mtf-scanner-bottom-height, 320px);
+  }
+  &[data-layout="strip"] {
+    height: @mtf-scanner-strip-height;
+  }
+  .scanner-header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    height: @mtf-scanner-header-height;
+    padding: 0 6px;
+    border-bottom: solid 1px var(--klinecharts-pro-border-color);
+    user-select: none;
+  }
+  &[data-layout="strip"] .scanner-header {
+    border-bottom: 0;
+  }
+  .scanner-title {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+  }
+  .scanner-title-text {
+    overflow: hidden;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scanner-count {
+    flex: none;
+    color: var(--klinecharts-pro-text-second-color);
+    font-variant-numeric: tabular-nums;
+  }
+  .scanner-toggle {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background-color: transparent;
+    color: var(--klinecharts-pro-text-second-color);
+    font-size: 10px;
+    line-height: 20px;
+    text-align: center;
+    cursor: pointer;
+    &:hover {
+      background-color: var(--klinecharts-pro-hover-background-color);
+      color: var(--klinecharts-pro-text-color);
+    }
+  }
+  .scanner-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+  // The header repeats the column order visually; each row button carries the
+  // full text as its accessible name, so the header is hidden from readers.
+  .scanner-head {
+    flex: none;
+    height: 20px;
+    color: var(--klinecharts-pro-text-second-color);
+    font-size: 9px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    user-select: none;
+  }
+  .scanner-rows {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0;
+    padding: 0 2px 2px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    list-style: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .scanner-cell-row {
+    display: grid;
+    box-sizing: border-box;
+    grid-template-columns: minmax(0, 1fr) 30px 44px 42px 52px;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    padding: 2px 4px;
+    text-align: left;
+  }
+  .scanner-cell {
+    overflow: hidden;
+    font-size: 10px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scanner-cell.timeframe,
+  .scanner-cell.status,
+  .scanner-cell.updated {
+    font-variant-numeric: tabular-nums;
+  }
+  .scanner-row-button {
+    border: 0;
+    border-radius: 3px;
+    background-color: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    &:hover {
+      background-color: var(--klinecharts-pro-hover-background-color);
+    }
+    // The word already states the trend; colour only reinforces it.
+    &[data-trend="bullish"] .trend {
+      color: @mtf-scanner-trend-bullish;
+    }
+    &[data-trend="bearish"] .trend {
+      color: @mtf-scanner-trend-bearish;
+    }
+    &[data-trend="neutral"] .trend {
+      color: var(--klinecharts-pro-text-second-color);
+    }
+    &[data-status="stale"] .status {
+      color: @mtf-scanner-status-stale;
+    }
+    &[data-status="error"] .status {
+      color: @mtf-scanner-status-error;
+    }
+    &[data-status="loading"] .status {
+      color: var(--klinecharts-pro-text-second-color);
+    }
+  }
+}
+
+.klinecharts-pro-content[data-drawing-bar-visible="false"] {
+  .klinecharts-pro-mtf-scanner[data-layout="bottom"],
+  .klinecharts-pro-mtf-scanner[data-layout="strip"] {
+    left: 0;
+  }
+}

@@ -18,6 +18,8 @@ new KLineChartPro(
     mainIndicators?: string[];
     subIndicators?: string[];
     datafeed: Datafeed;
+    structureEvents?: StructureEvent[];
+    mtfScanResults?: MtfScanResult[];
     pineLikeScripts?: PineLikeScriptDeclaration[];
   }
 ) => KLineChartPro
@@ -193,6 +195,57 @@ chart.getPineLikeScriptStatuses() // [{ id: 'fast', state: 'ready' }]
 ```
 
 Workspace stores the declarations (including the source text) in the `pineLikeScripts` field. The source is user-exported configuration data; Pro never writes it to logs, events or screenshots. An import validates the field as a whole first and returns `false` before removing indicators/overlays or stopping a replay when any script is invalid. An older workspace without the field is treated as declaring no scripts, exactly like `alerts` and the other optional fields.
+
+### Script status panel
+
+The chart container holds one read-only script status panel: it renders nothing while no declaration exists, and otherwise lists one row per declaration, in `pineLikeScripts` order, showing the `id` and `loading`, `ready` or `error`. It is run feedback, not a second legend: script names, colours and visibility stay with the Core legend on the Canvas, and the panel neither duplicates nor covers it, nor adds colours or persisted fields.
+
+The panel only reads the serializable results of `getPineLikeScripts()` and `getPineLikeScriptStatuses()`, so it cannot show a worker, a promise, an AST, a bar or a stack. The status API is a polling contract, so the panel re-reads the whole status list on a fixed interval (250 ms) while scripts exist and stops when they are all removed or the chart is destroyed; a state can therefore lag by at most one interval. A host that needs immediate notification rather than UI feedback needs a separately reviewed subscription API, which this version does not add.
+
+An error row shows only the stable error code and the line/column when one exists (for example `E_UNAVAILABLE` or `E_DECLARATION_PARSE 2:7`), never the script text, a title, an AST or any bar data. The panel is a `pointer-events: none` overlay, so it cannot swallow a chart drag, wheel or click. It is absent from the Workspace, from `getConvertPictureUrl()` images and from every event, because the export path is Canvas only. The panel has no per-script visibility switch: the only write entry point remains the atomic whole-list replacement in `setPineLikeScripts()`.
+
+### setStructureEvents(events) / getStructureEvents() / onStructureEventClick(callback)
+```typescript
+(events: StructureEvent[]) => boolean
+() => StructureEvent[]
+(callback: StructureEventClickCallback) => () => void
+```
+
+BoS/ChoCH structure facts supplied by the host and drawn read-only by Pro. `StructureEvent` is a closed, JSON-serializable DTO: `{ id, kind: 'bos' | 'choch', direction: 'bullish' | 'bearish', pivotTimestamp, timestamp, level, confirmed }`. `pivotTimestamp` is the swing point that was broken and `timestamp` is where the break was identified, so `pivotTimestamp <= timestamp`; `level` must be a finite price and `confirmed` must be an explicit boolean. It is not a container for analysis results: styles, callbacks, HTML, formulas, bar arrays, script text or any unknown field reject the whole list.
+
+- Atomic replacement: `setStructureEvents` validates the whole list and only then replaces the private layer. Any invalid entry (empty, over-long or duplicate `id`; unknown enum value; non-finite timestamp or price; `pivotTimestamp` after `timestamp`; non-boolean `confirmed`) returns `false` and leaves the existing lines, tags, reported facts and workspace untouched. An invalid list passed to the constructor throws.
+- Rendering: each fact draws one horizontal line from `pivotTimestamp/level` to `timestamp/level` plus a tag above its right end. The tag text is derived by Pro: `BoS` or `ChoCH`, an `▲`/`▼` for the direction, and a `?` while unconfirmed. Direction uses fixed colours (bullish `#089981`, bearish `#F23645`); unconfirmed breaks are fixed dashed lines and confirmed ones are solid. The host cannot customise colour, line type, tag or arrow.
+- Read-only: the layer lives in a private group of locked overlays, so it cannot be dragged, edited or deleted and never appears as a style target in the settings panel. It is excluded from `getDrawingObjects()`, `exportDrawingObjects()` and the workspace `overlays`. Clicking either the line or the tag reports an immutable copy of the fact through `onStructureEventClick`; Pro never mutates the event or infers an algorithm conclusion from the drawing.
+- Data range: `pivotTimestamp` and `timestamp` should fall inside the loaded bar range. Outside it the core extrapolates by period, so the line may be drawn off-screen.
+- Workspace stores the facts in a dedicated `structureEvents` field. An import validates that field first and returns `false` before removing the structure layer, indicators or overlays when any event is invalid; an older workspace without the field is treated as having no structure events, like `chartEvents` and the other optional fields. This version stores the facts and their fixed visuals only; layer display preferences belong to a later version.
+
+```ts
+chart.setStructureEvents([
+  { id: 'bos-1', kind: 'bos', direction: 'bullish', pivotTimestamp: 1700004800000, timestamp: 1700006600000, level: 200, confirmed: true }
+])
+chart.onStructureEventClick(event => console.log(event.kind, event.level))
+```
+
+### setMtfScanResults(results) / getMtfScanResults() / onMtfScanResultClick(callback)
+```typescript
+(results: MtfScanResult[]) => boolean
+() => MtfScanResult[]
+(callback: MtfScanResultClickCallback) => () => void
+```
+
+Completed multi-timeframe scan rows, rendered read-only by Pro. `MtfScanResult` is a closed and JSON-serializable DTO: `{ id, symbol, timeframe, trend: 'bullish' | 'bearish' | 'neutral', status: 'ready' | 'loading' | 'stale' | 'error', updatedAt }`. `symbol` and `timeframe` are single-line display text owned by the host (at most 32 and 16 characters), and `updatedAt` is the epoch milliseconds of the last completed scan. `trend` is a display-only market direction, not a trade signal, and the freshness of a row is entirely the host's verdict: Pro never turns a row into `stale` from its local clock.
+
+- Atomic replacement: `setMtfScanResults` validates the whole list before replacing it. Any invalid row (empty, over-long or duplicate `id`; blank, multi-line or over-long `symbol`/`timeframe`; unknown enum value; non-finite `updatedAt`; any unknown field such as `score`, `signal` or `stack`) returns `false` and leaves the rows already on screen untouched. An invalid list passed to the constructor throws.
+- Read-only: Pro never switches symbol or period, never requests a timeframe, never scrolls to unloaded data and never starts a scan; there is no sorting, searching, editing or per-row refresh. Each row is a native `button`, so a mouse click, Enter and Space all report that row's immutable copy through `onMtfScanResultClick`. The keyboard order is the header collapse button followed by the row buttons.
+- Layout: with rows present the scanner renders inside the chart container. In a wide container it is a 248px column on the right and the chart gives up that column instead of being covered; `stale` and `error` rows colour the status word but the word is what carries the meaning. Below a 720px container the scanner docks under the chart as a scrollable block, so the chart gives up height instead of width and the price axis stays visible. The header collapses the panel to a 30px strip, and the chart takes back the rest. An empty list renders nothing and the chart returns to its original size.
+- Lifetime: the rows are transient session data. They are not written to the Workspace, and importing a Workspace neither restores, caches nor re-requests them (the current rows are left as they are). The panel creates no timer, does not poll and does not touch `localStorage`; after `destroy()` no node, callback or timer remains. It is absent from `getConvertPictureUrl()` images because that path only renders Canvas.
+
+```ts
+chart.setMtfScanResults([
+  { id: 'btc-4h', symbol: 'BTCUSDT', timeframe: '4H', trend: 'bullish', status: 'ready', updatedAt: Date.now() }
+])
+chart.onMtfScanResultClick(result => console.log(result.symbol, result.timeframe, result.trend))
+```
 
 ### setChartEvents(events) / getChartEvents() / onChartEventClick(callback)
 ```typescript

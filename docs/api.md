@@ -18,6 +18,8 @@ new KLineChartPro(
     mainIndicators?: string[];
     subIndicators?: string[];
     datafeed: Datafeed;
+    structureEvents?: StructureEvent[];
+    mtfScanResults?: MtfScanResult[];
     pineLikeScripts?: PineLikeScriptDeclaration[];
   }
 ) => KLineChartPro
@@ -193,6 +195,57 @@ chart.getPineLikeScriptStatuses() // [{ id: 'fast', state: 'ready' }]
 ```
 
 Workspace 通过 `pineLikeScripts` 字段保存这些声明（含源文本）。源文本属于用户主动导出的配置数据，Pro 不会把它写进日志、事件或截图。导入时先整体校验该字段，任一脚本非法即在删除指标/覆盖物或停止回放之前返回 `false`；旧 Workspace 没有该字段时按“没有脚本”处理，与 `alerts` 等字段一致。
+
+### 脚本状态面板
+
+图表容器内有一个只读的脚本状态面板：没有任何声明时不渲染；有声明时按 `pineLikeScripts` 的声明顺序逐行显示 `id` 与 `loading`、`ready` 或 `error`。它是运行反馈，不是第二套图例：脚本线的名称、颜色与显隐仍由核心图例（Canvas）负责，面板不复制、不覆盖，也不新增颜色或持久化字段。
+
+面板只读取 `getPineLikeScripts()` 和 `getPineLikeScriptStatuses()` 的可序列化返回值，因此不可能显示 Worker、Promise、AST、bar 或堆栈。状态 API 目前是轮询模型，面板在有脚本时以固定间隔（250 毫秒）回读一次完整状态列表，并在脚本被全部移除或图表销毁时停止；因此状态最多滞后一个间隔。宿主若需要即时通知而不是界面反馈，应另行评审公开订阅 API，本版不提供。
+
+错误行只显示稳定错误码与已有的行/列位置（例如 `E_UNAVAILABLE`、`E_DECLARATION_PARSE 2:7`），不显示脚本文本、标题、AST 或任何 bar 数据。面板是 `pointer-events: none` 的浮层，不会拦截图表的拖动、滚轮或点击。它也不进入 Workspace、`getConvertPictureUrl()` 导出的图片或任何事件，因为导出只包含 Canvas。面板不提供单条脚本的显隐开关：唯一写入入口仍是完整列表原子替换的 `setPineLikeScripts()`。
+
+### setStructureEvents(events) / getStructureEvents() / onStructureEventClick(callback)
+```typescript
+(events: StructureEvent[]) => boolean
+() => StructureEvent[]
+(callback: StructureEventClickCallback) => () => void
+```
+
+由宿主提供、Pro 只读渲染的 BoS/ChoCH 结构事件。`StructureEvent` 是闭集合并可 JSON 序列化的 DTO：`{ id, kind: 'bos' | 'choch', direction: 'bullish' | 'bearish', pivotTimestamp, timestamp, level, confirmed }`。`pivotTimestamp` 是被突破的结构点，`timestamp` 是识别/确认发生点，二者不可颠倒（要求 `pivotTimestamp <= timestamp`）；`level` 必须是有限价格，`confirmed` 必须是显式布尔值。它不是分析结果的容器：样式、回调、HTML、公式、行情数组、脚本文本或任何多余字段都会使整表被拒绝。
+
+- 原子替换：`setStructureEvents` 先整体校验再替换整个私有图层。任一条非法（`id` 为空、超长或重复，枚举未知，时间或价格非有限，`pivotTimestamp` 晚于 `timestamp`，`confirmed` 不是布尔）都会返回 `false`，已有的线与标签、事件列表和 Workspace 都不变。构造函数传入非法列表会直接抛错。
+- 渲染：每条事实画一条从 `pivotTimestamp/level` 到 `timestamp/level` 的水平结构线，并在右端上方标一个标签。标签文本由 Pro 固定派生：`BoS` 或 `ChoCH`，加 `▲`/`▼` 表示方向，未确认时补 `?`；多空使用固定颜色（多 `#089981`、空 `#F23645`），未确认为固定虚线、确认后为实线。宿主不能自定义颜色、线型、标签或箭头。
+- 只读：图层使用私有 group 与锁定 overlay，不能拖动、编辑、删除，也不会出现在设置面板的样式目标里；它不进入 `getDrawingObjects()`、`exportDrawingObjects()` 或 Workspace 的 `overlays`。点击线与标签都会通过 `onStructureEventClick` 回传该事实的不可变副本；Pro 不修改事件，也不从图形反推算法结论。
+- 数据范围：`pivotTimestamp` 与 `timestamp` 应落在当前已加载的 bar 时间范围内；超出范围时核心按周期外推，线可能落在可视区之外。
+- Workspace 通过独立的 `structureEvents` 字段保存这些事实。导入时先整体校验该字段，任一事件非法即在删除结构层、指标或覆盖物之前返回 `false`；旧 Workspace 没有该字段按“没有结构事件”处理，与 `chartEvents` 等字段一致。本版只保存事实及其既定视觉，图层显示偏好留给后续版本。
+
+```ts
+chart.setStructureEvents([
+  { id: 'bos-1', kind: 'bos', direction: 'bullish', pivotTimestamp: 1700004800000, timestamp: 1700006600000, level: 200, confirmed: true }
+])
+chart.onStructureEventClick(event => console.log(event.kind, event.level))
+```
+
+### setMtfScanResults(results) / getMtfScanResults() / onMtfScanResultClick(callback)
+```typescript
+(results: MtfScanResult[]) => boolean
+() => MtfScanResult[]
+(callback: MtfScanResultClickCallback) => () => void
+```
+
+宿主已完成的多周期扫描结果，由 Pro 只读展示。`MtfScanResult` 是闭集合并可 JSON 序列化的 DTO：`{ id, symbol, timeframe, trend: 'bullish' | 'bearish' | 'neutral', status: 'ready' | 'loading' | 'stale' | 'error', updatedAt }`。`symbol` 与 `timeframe` 是宿主自定的单行显示文本（分别最多 32 与 16 字符），`updatedAt` 是最后一次扫描完成的 epoch 毫秒。`trend` 只是展示性的市场方向，不是买卖建议；`status` 是否过期完全由宿主判定，Pro 不会按本地时钟把任何一行改成 `stale`。
+
+- 原子替换：`setMtfScanResults` 先整体校验再替换整个列表。任一行非法（`id` 为空、超长或重复，`symbol`/`timeframe` 为空、含换行或超长，枚举未知，`updatedAt` 非有限数，含未知字段如 `score`、`signal`、`stack`）都会返回 `false`，已展示的行不变。构造函数传入非法列表会直接抛错。
+- 只读：Pro 不切换 symbol/period、不请求 timeframe、不定位未加载的数据、不发起扫描，也不提供排序、搜索、编辑或单行刷新。每行是一个原生 `button`，鼠标点击、Enter 与 Space 都通过 `onMtfScanResultClick` 回传该行的不可变副本；接入键盘焦点顺序的是面板头部的收起按钮与各行按钮。
+- 布局：有结果时渲染在图表容器内。宽容器下是右侧一列（248px），图表让出这一列而不是被覆盖，`stale`/`error` 行的状态文字同时带颜色但与文字一致；容器宽度小于 720px 时改为图表下方的可滚动块，图表让出高度而不是宽度，价格轴始终可见。面板头部可收起为 30px 高的条带，图表相应让出高度。空列表不渲染任何节点，图表恢复原尺寸。
+- 生命周期：结果属于当前会话的瞬时数据，不写入 Workspace，也不因导入而被恢复、缓存或重新请求（导入 Workspace 不改变当前行）。面板不创建定时器、不轮询、不写 `localStorage`，`destroy()` 后没有节点、回调或计时器残留。它也不进入 `getConvertPictureUrl()` 导出的图片，因为导出只包含 Canvas。
+
+```ts
+chart.setMtfScanResults([
+  { id: 'btc-4h', symbol: 'BTCUSDT', timeframe: '4H', trend: 'bullish', status: 'ready', updatedAt: Date.now() }
+])
+chart.onMtfScanResultClick(result => console.log(result.symbol, result.timeframe, result.trend))
+```
 
 ### setChartEvents(events) / getChartEvents() / onChartEventClick(callback)
 ```typescript

@@ -137,5 +137,13 @@
   "hide": "Hide",
   "lock": "Lock",
   "unlock": "Unlock",
-  "remove": "Remove"
+  "remove": "Remove",
+  "mtf_scanner": "MTF Scanner",
+  "mtf_symbol": "Symbol",
+  "mtf_timeframe": "TF",
+  "mtf_trend": "Trend",
+  "mtf_status": "Status",
+  "mtf_updated": "Updated",
+  "mtf_collapse": "Collapse scanner",
+  "mtf_expand": "Expand scanner"
 }

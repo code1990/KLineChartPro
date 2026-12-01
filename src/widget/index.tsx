@@ -24,9 +24,12 @@ import DrawingObjectModal from './drawing-object-modal'
 import DrawingContextMenu from './drawing-context-menu'
 import DateRangeModal from './date-range-modal'
 import ReplayModal from './replay-modal'
+import PineLikeScriptPanel from './pine-like-script-panel'
+import MtfScanner from './mtf-scanner'
 
 export {
   PeriodBar, DrawingBar, IndicatorModal,
   TimezoneModal, SettingModal, ScreenshotModal,
-  IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu, DateRangeModal, ReplayModal
+  IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu, DateRangeModal, ReplayModal,
+  PineLikeScriptPanel, MtfScanner
 }

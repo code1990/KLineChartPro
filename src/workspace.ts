@@ -6,6 +6,7 @@ import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent } from './chart-event'
 import type { AlertRule, ReplayConfig } from './replay-alert'
 import type { ComparisonSeries } from './comparison-series'
+import type { StructureEvent } from './structure-event'
 import type { PineLikeScriptDeclaration } from './script/declaration'
 
 export interface WorkspaceOverlay {
@@ -45,6 +46,12 @@ export interface Workspace {
    * configuration data and must not be copied into logs, events or screenshots.
    */
   pineLikeScripts?: PineLikeScriptDeclaration[]
+  /**
+   * Host-provided BoS/ChoCH facts. Optional so a workspace saved before v1.9
+   * keeps importing; when present the whole list is validated before the chart
+   * is touched. The layer is rebuilt from these facts, never from `overlays`.
+   */
+  structureEvents?: StructureEvent[]
 }
 
 export function createWorkspaceOverlay (overlay: Overlay): WorkspaceOverlay | null {

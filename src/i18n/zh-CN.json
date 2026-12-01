@@ -144,5 +144,13 @@
   "hide": "隐藏",
   "lock": "锁定",
   "unlock": "解锁",
-  "remove": "删除"
+  "remove": "删除",
+  "mtf_scanner": "多周期扫描",
+  "mtf_symbol": "代码",
+  "mtf_timeframe": "周期",
+  "mtf_trend": "趋势",
+  "mtf_status": "状态",
+  "mtf_updated": "更新",
+  "mtf_collapse": "收起扫描列表",
+  "mtf_expand": "展开扫描列表"
 }

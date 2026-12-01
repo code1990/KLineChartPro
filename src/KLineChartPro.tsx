@@ -28,6 +28,8 @@ import type { ChartType } from './chart-type'
 import type { AxisPriceScale, PriceScaleOptions } from './price-scale'
 import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-alert'
+import { createStructureEvents, type StructureEvent, type StructureEventClickCallback } from './structure-event'
+import { createMtfScanResults, type MtfScanResult, type MtfScanResultClickCallback } from './mtf-scan'
 import { compilePineLikeDeclarations, type PineLikeScriptDeclaration } from './script/declaration'
 import type { PineLikeScriptStatus } from './script/runtime'
 
@@ -56,6 +58,22 @@ export default class KLineChartPro implements ChartPro {
       const compiled = compilePineLikeDeclarations(options.pineLikeScripts)
       if (!compiled.ok) {
         throw new Error(`Invalid pineLikeScripts: ${compiled.error.message}`)
+      }
+    }
+    if (options.structureEvents !== undefined) {
+      // Atomic rejection: the chart must never draw a subset of the facts the
+      // host declared, so the constructor fails before anything is mounted.
+      const compiled = createStructureEvents(options.structureEvents)
+      if (!compiled.ok) {
+        throw new Error(`Invalid structureEvents: ${compiled.error.message}`)
+      }
+    }
+    if (options.mtfScanResults !== undefined) {
+      // Same atomic contract: a chart must never show a subset of the rows the
+      // host reported, so the constructor fails before anything is mounted.
+      const compiled = createMtfScanResults(options.mtfScanResults)
+      if (!compiled.ok) {
+        throw new Error(`Invalid mtfScanResults: ${compiled.error.message}`)
       }
     }
     this._container.classList.add('klinecharts-pro')
@@ -95,6 +113,8 @@ export default class KLineChartPro implements ChartPro {
           mainIndicators={options.mainIndicators ?? ['MA']}
           subIndicators={options.subIndicators ?? ['VOL']}
           datafeed={options.datafeed}
+          structureEvents={options.structureEvents ?? []}
+          mtfScanResults={options.mtfScanResults ?? []}
           pineLikeScripts={options.pineLikeScripts ?? []}/>
       ),
       this._container
@@ -323,12 +343,36 @@ export default class KLineChartPro implements ChartPro {
     return this._chartApi!.getPineLikeScriptStatuses()
   }
 
+  setStructureEvents (events: StructureEvent[]): boolean {
+    return this._chartApi!.setStructureEvents(events)
+  }
+
+  getStructureEvents (): StructureEvent[] {
+    return this._chartApi!.getStructureEvents()
+  }
+
+  onStructureEventClick (callback: StructureEventClickCallback): () => void {
+    return this._chartApi!.onStructureEventClick(callback)
+  }
+
   setChartEvents (events: ChartEvent[]): void {
     this._chartApi!.setChartEvents(events)
   }
 
   getChartEvents (): ChartEvent[] {
     return this._chartApi!.getChartEvents()
+  }
+
+  setMtfScanResults (results: MtfScanResult[]): boolean {
+    return this._chartApi!.setMtfScanResults(results)
+  }
+
+  getMtfScanResults (): MtfScanResult[] {
+    return this._chartApi!.getMtfScanResults()
+  }
+
+  onMtfScanResultClick (callback: MtfScanResultClickCallback): () => void {
+    return this._chartApi!.onMtfScanResultClick(callback)
   }
 
   onChartEventClick (callback: ChartEventClickCallback): () => void {

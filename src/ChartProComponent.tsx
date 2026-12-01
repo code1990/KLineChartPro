@@ -26,8 +26,11 @@ import { SelectDataSourceItem, Loading } from './component'
 
 import {
   PeriodBar, DrawingBar, IndicatorModal, TimezoneModal, SettingModal,
-  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu, DateRangeModal, ReplayModal
+  ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu, DateRangeModal, ReplayModal,
+  PineLikeScriptPanel, MtfScanner
 } from './widget'
+
+import type { MtfScannerLayout } from './widget/mtf-scanner'
 
 import { translateTimezone } from './widget/timezone-modal/data'
 
@@ -43,6 +46,12 @@ import { createVisibleTimeRange, getBarCountdown, isDateRange, type DateRange, t
 import { DEFAULT_CANDLE_COMPARE_RULE, completePresetExitPatch, normalizeCoreCandleType, resolveChartType, toCoreStylePatch, type ChartType } from './chart-type'
 import { createAxisPriceScale, createPriceScale, type AxisPriceScale, type PriceScaleOptions } from './price-scale'
 import { createChartEvents, type ChartEvent, type ChartEventClickCallback } from './chart-event'
+import {
+  createStructureEventOverlayStyles, createStructureEvents, getStructureEventLabel, readStructureEvent,
+  registerStructureEventOverlay, STRUCTURE_EVENT_GROUP_ID, STRUCTURE_EVENT_OVERLAY_NAME,
+  type StructureEvent, type StructureEventClickCallback
+} from './structure-event'
+import { createMtfScanResultSnapshot, createMtfScanResults, isMtfScannerCompact, type MtfScanResult, type MtfScanResultClickCallback } from './mtf-scan'
 import { createAlertRules, createReplayConfig, createReplayData, getAlertEvents, getReplayCursor, type AlertEvent, type AlertRule, type ReplayConfig, type ReplayState } from './replay-alert'
 import type { PineLikeCompiledScript, PineLikeScriptDeclaration } from './script/declaration'
 import { createPineLikeRuntime, type PineLikeRuntime, type PineLikeScriptStatus } from './script/runtime'
@@ -114,6 +123,7 @@ export function createLiveSubscriptionGate (): LiveSubscriptionGate {
 
 const ChartProComponent: Component<ChartProComponentProps> = props => {
   let widgetRef: HTMLDivElement | undefined = undefined
+  let contentRef: HTMLDivElement | undefined = undefined
   let widget: Nullable<Chart> = null
 
   let priceUnitDom: HTMLElement
@@ -126,6 +136,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   // valid base bar. Keep those requests and retry once data arrives.
   const pendingIndexedScales = new Map<string, { target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions> }>()
   const [chartEvents, setChartEvents] = createSignal<ChartEvent[]>(createChartEvents(props.chartEvents))
+  const [structureEvents, setStructureEventList] = createSignal<StructureEvent[]>([])
+  const [mtfScanResults, setMtfScanResultList] = createSignal<MtfScanResult[]>([])
   const [cssVariables, setCssVariables] = createSignal<ProCssVariables>(mergeProCssVariables({}, props.cssVariables))
   const [locale, setLocale] = createSignal(props.locale)
 
@@ -188,6 +200,15 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   let previousAlertClose: number | null = null
   let replayData: KLineData[] | null = null
   let replayTimer: ReturnType<typeof setInterval> | null = null
+  const structureEventCallbacks = new Set<StructureEventClickCallback>()
+  const mtfScanCallbacks = new Set<MtfScanResultClickCallback>()
+  // The scanner never floats over the chart: it takes a column, a block under
+  // the chart, or only its header, and the chart is resized to match. `compact`
+  // is measured on the chart container, so an embedded narrow chart gets the
+  // docked layout even inside a wide window.
+  const [mtfScannerCollapsed, setMtfScannerCollapsed] = createSignal(false)
+  const [mtfScannerCompact, setMtfScannerCompact] = createSignal(false)
+  const mtfScannerLayout = (): MtfScannerLayout => mtfScannerCollapsed() ? 'strip' : (mtfScannerCompact() ? 'bottom' : 'side')
 
   const [indicatorSettingModalParams, setIndicatorSettingModalParams] = createSignal({
     visible: false, indicatorName: '', paneId: '', calcParams: [] as Array<any>
@@ -222,6 +243,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
    */
   const pineLikeRuntime: PineLikeRuntime = createPineLikeRuntime({ createWorker: createPineLikeScriptWorker })
   const pineLikeIndicators = new Map<string, string>()
+  // Declaration snapshot for the read-only status panel. The runtime stays the
+  // single source of truth; this signal only tells the panel that the list was
+  // replaced (and therefore that polling has to re-arm).
+  const [pineLikeDeclarations, setPineLikeDeclarations] = createSignal<PineLikeScriptDeclaration[]>([])
 
   const isPineLikeIndicator = (indicator: Indicator): boolean => [...pineLikeIndicators.values()].includes(indicator.id)
 
@@ -243,6 +268,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         pineLikeIndicators.set(handle.id, indicatorId)
       }
     })
+    setPineLikeDeclarations(pineLikeRuntime.getDeclarations())
   }
 
   /**
@@ -257,13 +283,17 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   const refreshDrawingObjects = (): DrawingObject[] => {
-    const objects = widget?.getOverlays().map(createDrawingObject) ?? []
+    // The structure layer is host data, not a user drawing: it must not appear
+    // in the drawing manager or the drawing export.
+    const objects = widget?.getOverlays()
+      .filter(overlay => overlay.groupId !== STRUCTURE_EVENT_GROUP_ID)
+      .map(createDrawingObject) ?? []
     setDrawingObjects(objects)
     return objects
   }
 
   const getDrawingOverlays = (): WorkspaceOverlay[] => widget?.getOverlays()
-    .filter(overlay => overlay.groupId !== chartEventGroupId)
+    .filter(overlay => overlay.groupId !== chartEventGroupId && overlay.groupId !== STRUCTURE_EVENT_GROUP_ID)
     .map(createWorkspaceOverlay)
     .filter((overlay): overlay is WorkspaceOverlay => overlay !== null) ?? []
 
@@ -420,7 +450,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const replaceDrawingObjects = (overlays: WorkspaceOverlay[]): boolean => {
     if (!widget || !overlays.every(overlay => typeof overlay?.name === 'string' && Array.isArray(overlay.points))) return false
-    widget.getOverlays().filter(overlay => overlay.groupId !== chartEventGroupId).forEach(overlay => widget?.removeOverlay({ id: overlay.id }))
+    widget.getOverlays().filter(overlay => overlay.groupId !== chartEventGroupId && overlay.groupId !== STRUCTURE_EVENT_GROUP_ID).forEach(overlay => widget?.removeOverlay({ id: overlay.id }))
     overlays.forEach(createDrawingOverlay)
     const replaced = getDrawingOverlays().length === overlays.length
     refreshDrawingObjects()
@@ -784,6 +814,67 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     })
   }
 
+  /**
+   * v1.9: host-declared BoS/ChoCH facts.
+   *
+   * One private overlay per event: a horizontal line from the broken swing
+   * point to the break timestamp plus a fixed tag. The layer is always rebuilt
+   * as a whole and is excluded from drawing-object and Workspace overlays, so
+   * the same fact cannot be restored twice or edited as a user drawing.
+   */
+  const removeStructureEventOverlays = (): void => {
+    widget?.removeOverlay({ groupId: STRUCTURE_EVENT_GROUP_ID })
+  }
+
+  const applyStructureEvents = (events: StructureEvent[]): void => {
+    removeStructureEventOverlays()
+    events.forEach(event => {
+      widget?.createOverlay({
+        name: STRUCTURE_EVENT_OVERLAY_NAME,
+        groupId: STRUCTURE_EVENT_GROUP_ID,
+        paneId: 'candle_pane',
+        lock: true,
+        points: [
+          { timestamp: event.pivotTimestamp, value: event.level },
+          { timestamp: event.timestamp, value: event.level }
+        ],
+        styles: createStructureEventOverlayStyles(event),
+        extendData: { label: getStructureEventLabel(event), event: { ...event } },
+        onClick: ({ overlay }) => {
+          const clicked = readStructureEvent(overlay.extendData)
+          if (clicked !== null) structureEventCallbacks.forEach(callback => callback(clicked))
+        }
+      })
+    })
+    setStructureEventList(events.map(event => ({ ...event })))
+  }
+
+  /**
+   * Replaces the whole structure layer. Validation runs before any mutation, so
+   * a rejected list leaves the previous layer, the drawing objects and the
+   * workspace state untouched.
+   */
+  const setStructureEvents = (value: unknown): boolean => {
+    const compiled = createStructureEvents(value)
+    if (!compiled.ok) return false
+    applyStructureEvents(compiled.events)
+    return true
+  }
+
+  /**
+   * v1.10: host-completed MTF scan rows.
+   *
+   * The scanner is a pure projection of this list plus a click callback: there
+   * is nothing to schedule, fetch or infer. The list is replaced as a whole and
+   * a rejected list keeps whatever the panel is already showing.
+   */
+  const setMtfScanResults = (value: unknown): boolean => {
+    const compiled = createMtfScanResults(value)
+    if (!compiled.ok) return false
+    setMtfScanResultList(compiled.results)
+    return true
+  }
+
   const isComparisonIndicator = (indicator: Indicator): boolean => [...comparisons.values()].some(comparison => indicator.id === comparison.indicatorId)
 
   const exportWorkspace = (): Workspace => {
@@ -803,7 +894,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     const managedGroups = getManagedAnnotationGroups(option)
     const managed = new Set(managedGroups)
     const overlays = (widget?.getOverlays() ?? [])
-      .filter(overlay => overlay.groupId !== chartEventGroupId && !managed.has(overlay.groupId))
+      .filter(overlay => overlay.groupId !== chartEventGroupId && overlay.groupId !== STRUCTURE_EVENT_GROUP_ID && !managed.has(overlay.groupId))
       .map(overlay => {
         const serialized = createWorkspaceOverlay(overlay)
         if (serialized === null) return null
@@ -814,7 +905,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     // Source text is exported only as part of this field, and only when the host
     // declared scripts: a chart without scripts keeps an unchanged workspace.
     const pineLikeScripts = pineLikeRuntime.getDeclarations()
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: normalizeCoreCandleType(chartStyles.candle.type) } }, cssVariables: { ...cssVariables() }, indicators, overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })), ...(pineLikeScripts.length === 0 ? {} : { pineLikeScripts }) }
+    // The structure layer is saved as facts, not as overlays: the group is
+    // excluded above so the same event cannot come back twice.
+    const savedStructureEvents = structureEvents()
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: normalizeCoreCandleType(chartStyles.candle.type) } }, cssVariables: { ...cssVariables() }, indicators, overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })), ...(pineLikeScripts.length === 0 ? {} : { pineLikeScripts }), ...(savedStructureEvents.length === 0 ? {} : { structureEvents: savedStructureEvents.map(event => ({ ...event })) }) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
@@ -826,6 +920,14 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       const compiled = pineLikeRuntime.compile(workspace.pineLikeScripts)
       if (!compiled.ok) return false
       importedScripts = compiled.scripts
+    }
+    // Same rule for the structure layer: reject the whole import before any
+    // indicator, overlay or replay state is touched.
+    let importedStructureEvents: StructureEvent[] = []
+    if (workspace.structureEvents !== undefined) {
+      const compiled = createStructureEvents(workspace.structureEvents)
+      if (!compiled.ok) return false
+      importedStructureEvents = compiled.events
     }
     const rawOption = workspace.option ?? {}
     if (!isValidWorkspaceAnnotation(rawOption)) return false
@@ -897,6 +999,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     // imported declarations are applied last: the chart ends in the same state a
     // fresh `pineLikeScripts` option would produce.
     applyPineLikeScripts(importedScripts)
+    // `widget.removeOverlay()` during the import already dropped the previous
+    // structure layer, so the imported facts are applied last, in one pass.
+    applyStructureEvents(importedStructureEvents)
     refreshDrawingObjects()
     return true
   }
@@ -999,6 +1104,18 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     setPineLikeScripts: (declarations: PineLikeScriptDeclaration[]) => setPineLikeScripts(declarations),
     getPineLikeScripts: () => pineLikeRuntime.getDeclarations(),
     getPineLikeScriptStatuses: (): PineLikeScriptStatus[] => pineLikeRuntime.getStatuses(),
+    setStructureEvents,
+    getStructureEvents: () => structureEvents().map(event => ({ ...event })),
+    onStructureEventClick: callback => {
+      structureEventCallbacks.add(callback)
+      return () => { structureEventCallbacks.delete(callback) }
+    },
+    setMtfScanResults,
+    getMtfScanResults: () => mtfScanResults().map(result => ({ ...result })),
+    onMtfScanResultClick: callback => {
+      mtfScanCallbacks.add(callback)
+      return () => { mtfScanCallbacks.delete(callback) }
+    },
     setChartEvents: updateChartEvents,
     getChartEvents: () => chartEvents().map(event => ({ ...event })),
     onChartEventClick: callback => {
@@ -1086,6 +1203,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   onMount(() => {
     applyCssVariables(cssVariables())
     window.addEventListener('resize', documentResize)
+    // The template lives in Pro, so it is registered on the core module that
+    // `init()` below uses, right before the first chart is created.
+    registerStructureEventOverlay()
     widget = init(widgetRef!, {
       formatter: {
         formatDate: ({ dateTimeFormat, timestamp, type }) => {
@@ -1263,6 +1383,14 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       // rejected list cannot reach this point (the constructor throws first).
       setPineLikeScripts(props.pineLikeScripts)
     }
+    if (props.structureEvents.length > 0) {
+      // Same contract: the constructor validated the list, and the setter
+      // validates again before touching the chart.
+      setStructureEvents(props.structureEvents)
+    }
+    if (props.mtfScanResults.length > 0) {
+      setMtfScanResults(props.mtfScanResults)
+    }
     widget?.subscribeAction('onIndicatorTooltipFeatureClick', (data) => {
       if (isIndicatorTooltipFeatureEvent(data)) {
         const { paneId, indicator, feature } = data
@@ -1298,6 +1426,19 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         }
       }
     })
+
+    // The scanner takes real space from the chart instead of covering it, so
+    // the chart has to re-measure when the container crosses the compact
+    // threshold. Measured on the container: an embedded narrow chart decides
+    // for itself, regardless of the window size.
+    if (typeof ResizeObserver !== 'undefined' && contentRef !== undefined) {
+      const observer = new ResizeObserver(entries => {
+        const width = entries.length === 0 ? 0 : entries[entries.length - 1].contentRect.width
+        setMtfScannerCompact(isMtfScannerCompact(width))
+      })
+      observer.observe(contentRef)
+      onCleanup(() => { observer.disconnect() })
+    }
   })
 
   onCleanup(() => {
@@ -1321,6 +1462,17 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       priceUnitDom.style.display = 'none'
     }
     widget?.setSymbol(toChartSymbol(s))
+  })
+
+  // The scanner changes the chart box without a window resize: appearing,
+  // collapsing or docking under the chart all change its size, so the canvas
+  // is re-measured here instead of waiting for the next browser resize.
+  let scannerBoxKey = ''
+  createEffect(() => {
+    const key = `${mtfScanResults().length > 0}|${mtfScannerLayout()}`
+    if (key === scannerBoxKey) return
+    scannerBoxKey = key
+    widget?.resize()
   })
 
   createEffect(() => {
@@ -1481,7 +1633,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         }}
       />
       <div
-        class="klinecharts-pro-content">
+        ref={contentRef}
+        class="klinecharts-pro-content"
+        data-mtf-scanner={mtfScanResults().length > 0 ? mtfScannerLayout() : undefined}
+        data-drawing-bar-visible={drawingBarVisible()}>
         <Show when={loadingVisible()}>
           <Loading/>
         </Show>
@@ -1536,6 +1691,18 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           ref={widgetRef}
           class='klinecharts-pro-widget'
           data-drawing-bar-visible={drawingBarVisible()}/>
+        <PineLikeScriptPanel
+          scripts={pineLikeDeclarations()}
+          getStatuses={() => pineLikeRuntime.getStatuses()}/>
+        <MtfScanner
+          locale={props.locale}
+          results={mtfScanResults()}
+          layout={mtfScannerLayout()}
+          onToggleCollapse={() => { setMtfScannerCollapsed(collapsed => !collapsed) }}
+          onSelect={result => {
+            const snapshot = createMtfScanResultSnapshot(result)
+            mtfScanCallbacks.forEach(callback => callback(snapshot))
+          }}/>
       </div>
     </>
   )
