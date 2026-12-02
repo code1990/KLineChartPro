@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    {
+      "imports": {
+        "klinecharts": "/KLineChart/dist/index.esm.js",
+        "market-structure-ts": "/KLineChartPro/node_modules/market-structure-ts/dist/index.js"
+      }
+    }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 1200px; height: 620px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * P7.3 production-build fixture.
+   *
+   * The chart loads `dist/klinecharts-pro.js` and the algorithm package loads its
+   * built ESM, so the whole path is the shipped one: host bars -> aggregate ->
+   * detect -> project -> the two existing Pro setters. Nothing is stubbed and
+   * Pro still does not import the algorithm package.
+   *
+   * Correctness of the mapping is pinned in Node against hand-written goldens;
+   * this page is about the integration: both panels render the projected facts,
+   * a resize keeps them, Workspace keeps only the F2 facts, and a destroy leaves
+   * nothing behind.
+   */
+
+  import { KLineChartPro } from '/KLineChartPro/dist/klinecharts-pro.js'
+  import { aggregateOhlcv, detectMarketStructure, projectMarketStructureForPro } from 'market-structure-ts'
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const ORIGIN = 1704067200000 // 2024-01-01T00:00:00Z, on the 1m and 5m grids
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  const SCAN_ID = 'ms-scan-P73-5m'
+  const UPDATED_AT = 1704074400000 // host-declared completion time
+
+  /** 200 closed 1m bars: two frequencies, so the structure breaks both ways. */
+  const price = index => 120 + 18 * Math.sin(2 * Math.PI * index / 36) - 10 * Math.cos(2 * Math.PI * index / 80) + 0.1 * index
+  const DATA = Array.from({ length: 200 }, (_, index) => {
+    const close = price(index)
+    const open = index === 0 ? close : price(index - 1)
+    return {
+      timestamp: ORIGIN + index * 60000,
+      open,
+      high: Math.max(open, close) + 1.2,
+      low: Math.min(open, close) - 1.2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // The host's own pipeline, exactly as an application would run it.
+  const aggregated = aggregateOhlcv({ symbol: 'P73', sourceIntervalMs: 60000, targetIntervalMs: 300000, bars: DATA })
+  const structure = aggregated.ok
+    ? detectMarketStructure({ symbol: 'P73', intervalMs: 300000, leftBars: 2, rightBars: 2, bars: aggregated.bars.filter(bar => bar.complete) })
+    : null
+  const projection = structure !== null && structure.ok
+    ? projectMarketStructureForPro(structure, { scanId: SCAN_ID, updatedAt: UPDATED_AT })
+    : null
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 180))
+
+  const baseOptions = () => ({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'P73', name: 'P7.3 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: []
+  })
+
+  const styleFixture = pro => {
+    pro.setStyles({
+      candle: {
+        bar: {
+          upColor: '#C80000', downColor: '#006400', noChangeColor: '#404040',
+          upBorderColor: '#C80000', downBorderColor: '#006400', noChangeBorderColor: '#404040',
+          upWickColor: '#C80000', downWickColor: '#006400', noChangeWickColor: '#404040'
+        },
+        priceMark: { show: false }
+      }
+    })
+  }
+
+  /** Structure ink: the fixed #089981 / #F23645, never a candle colour. */
+  const structureInk = () => {
+    let bull = 0
+    let bear = 0
+    for (const canvas of document.querySelectorAll('#chart canvas')) {
+      const context = canvas.getContext('2d')
+      if (context === null) continue
+      let data
+      try { data = context.getImageData(0, 0, canvas.width, canvas.height).data } catch { continue }
+      for (let index = 0; index < data.length; index += 4) {
+        const r = data[index]
+        const g = data[index + 1]
+        const b = data[index + 2]
+        if (Math.abs(r - 8) <= 12 && Math.abs(g - 153) <= 12 && Math.abs(b - 129) <= 12) bull += 1
+        else if (Math.abs(r - 242) <= 12 && Math.abs(g - 54) <= 12 && Math.abs(b - 69) <= 12) bear += 1
+      }
+    }
+    return { bull, bear }
+  }
+
+  const structurePanel = () => document.querySelector('.klinecharts-pro-structure-event-list')
+  const scannerPanel = () => document.querySelector('.klinecharts-pro-mtf-scanner')
+  const structureRows = () => [...document.querySelectorAll('.structure-row-button')]
+  const scannerRows = () => [...document.querySelectorAll('.scanner-row-button')]
+
+  const view = () => ({
+    structureLayout: structurePanel()?.getAttribute('data-layout') ?? null,
+    structureRows: structureRows().length,
+    structureTexts: structureRows().map(row => row.textContent ?? ''),
+    scannerLayout: scannerPanel()?.getAttribute('data-layout') ?? null,
+    scannerRows: scannerRows().length,
+    scannerTexts: scannerRows().map(row => [...row.querySelectorAll('.scanner-cell')].map(cell => cell.textContent ?? '')),
+    contentAttr: document.querySelector('.klinecharts-pro-content')?.getAttribute('data-mtf-scanner') ?? null,
+    structureAttr: document.querySelector('.klinecharts-pro-content')?.getAttribute('data-structure-list') ?? null
+  })
+
+  let pro = null
+
+  const create = () => {
+    pro = new KLineChartPro(baseOptions())
+    styleFixture(pro)
+    return pro
+  }
+
+  const destroy = () => {
+    if (pro !== null) pro.destroy()
+    pro = null
+    document.querySelector('#chart').innerHTML = ''
+  }
+
+  // 1) The host pipeline produced the facts this fixture displays.
+  expect(aggregated.ok === true, 'aggregation succeeds', aggregated.ok ? '' : aggregated.error.code)
+  expect(aggregated.ok && aggregated.bars.length === 40 && aggregated.bars.every(bar => bar.complete), '40 complete 5m buckets', aggregated.ok ? aggregated.bars.length : '')
+  expect(structure !== null && structure.ok === true, 'structure detection succeeds', structure?.error?.code ?? 'no structure')
+  const EVENTS = structure !== null && structure.ok ? structure.events : []
+  const PIVOTS = structure !== null && structure.ok ? structure.pivots : []
+  expect(EVENTS.length === 7, 'the fixture series has seven breaks', `${EVENTS.length}`)
+  expect(EVENTS.some(event => event.direction === 'bullish') && EVENTS.some(event => event.direction === 'bearish'), 'the breaks go both ways', EVENTS.map(event => event.direction).join(','))
+  expect(projection !== null && projection.ok === true, 'projection succeeds', projection?.error?.code ?? 'no projection')
+
+  const projectedEvents = projection.ok ? projection.structureEvents : []
+  const projectedRows = projection.ok ? projection.mtfScanResults : []
+  expect(projectedEvents.length === EVENTS.length, 'every break is projected', `${projectedEvents.length} of ${EVENTS.length}`)
+
+  // 2) The projected DTOs are accepted by the existing, unchanged setters.
+  create()
+  await settle()
+  expect(pro.setStructureEvents(projectedEvents) === true, 'Pro accepts the projected structure events', 'refused')
+  expect(pro.setMtfScanResults(projectedRows) === true, 'Pro accepts the projected scan row', 'refused')
+  await settle()
+
+  let state = view()
+  expect(state.structureRows === projectedEvents.length, 'the structure panel lists every event', `${state.structureRows} rows`)
+  expect(state.scannerRows === 1, 'the scanner shows the single row', `${state.scannerRows} rows`)
+  expect(state.structureLayout === 'side' && state.scannerLayout === 'side', 'both panels reserve a side column at 1200px', JSON.stringify(state))
+  expect(state.scannerTexts[0]?.join('|').includes('P73') && state.scannerTexts[0]?.join('|').includes('5m'), 'the row shows the symbol and timeframe', JSON.stringify(state.scannerTexts[0]))
+  expect(state.scannerTexts[0]?.join('|').toLowerCase().includes('bullish'), 'the row shows the projected trend', JSON.stringify(state.scannerTexts[0]))
+
+  // 3) The getters return the facts, not a UI projection of them.
+  const readBackEvents = pro.getStructureEvents()
+  const readBackRows = pro.getMtfScanResults()
+  expect(JSON.stringify(readBackEvents) === JSON.stringify(projectedEvents), 'getStructureEvents returns the projected list', JSON.stringify(readBackEvents).slice(0, 120))
+  expect(JSON.stringify(readBackRows) === JSON.stringify(projectedRows), 'getMtfScanResults returns the projected row', JSON.stringify(readBackRows))
+
+  let ink = structureInk()
+  expect(ink.bull > 0 && ink.bear > 0, 'both break directions reach the canvas', JSON.stringify(ink))
+
+  // 4) A narrower chart docks the panels without losing a fact.
+  document.querySelector('#chart').style.width = '640px'
+  window.dispatchEvent(new Event('resize'))
+  await settle()
+  const narrow = view()
+  expect(narrow.structureLayout !== 'side' && narrow.scannerLayout !== 'side', 'a narrow chart docks both panels', JSON.stringify(narrow))
+  expect(narrow.structureRows === projectedEvents.length && narrow.scannerRows === 1, 'a resize keeps every row', JSON.stringify(narrow))
+  ink = structureInk()
+  expect(ink.bull > 0 && ink.bear > 0, 'the structure layer survives a resize', JSON.stringify(ink))
+
+  document.querySelector('#chart').style.width = '1200px'
+  window.dispatchEvent(new Event('resize'))
+  await settle()
+  const wide = view()
+  expect(wide.structureLayout === 'side' && wide.scannerLayout === 'side', 'a wide chart restores the side columns', JSON.stringify(wide))
+  expect(JSON.stringify(pro.getStructureEvents()) === JSON.stringify(projectedEvents), 'no fact changed across resizes', 'events differ')
+
+  // 5) Workspace carries the F2 facts only. F3 rows are session state.
+  const workspace = pro.exportWorkspace()
+  expect(Array.isArray(workspace.structureEvents) && workspace.structureEvents.length === projectedEvents.length, 'workspace exports the structure facts', `${workspace.structureEvents?.length}`)
+  expect(JSON.stringify(workspace.structureEvents) === JSON.stringify(projectedEvents), 'workspace keeps the projected payload verbatim', 'payload differs')
+  expect('mtfScanResults' in workspace === false, 'workspace never stores the scan rows', JSON.stringify(Object.keys(workspace)))
+
+  destroy()
+  create()
+  await settle()
+  expect(pro.getMtfScanResults().length === 0 && scannerPanel() === null, 'a rebuilt chart starts with no scan row', JSON.stringify(pro.getMtfScanResults()))
+  expect(pro.importWorkspace(workspace) === true, 'the workspace imports', 'refused')
+  await settle()
+  expect(pro.getStructureEvents().length === projectedEvents.length, 'the imported workspace restores the structure facts', `${pro.getStructureEvents().length}`)
+  expect(scannerPanel() === null, 'importing a workspace does not invent a scan row', 'scanner present')
+  expect(structureRows().length === projectedEvents.length, 'the restored structure panel lists every event', `${structureRows().length}`)
+
+  // 6) The scan row is set by the host again, then both lists are emptied.
+  expect(pro.setMtfScanResults(projectedRows) === true, 'the rebuilt chart accepts the scan row', 'refused')
+  await settle()
+  expect(scannerRows().length === 1, 'the rebuilt scanner shows the row', `${scannerRows().length}`)
+
+  expect(pro.setStructureEvents([]) === true, 'an empty structure list is accepted', 'refused')
+  expect(pro.setMtfScanResults([]) === true, 'an empty scan list is accepted', 'refused')
+  await settle()
+  expect(pro.getStructureEvents().length === 0 && pro.getMtfScanResults().length === 0, 'both getters are empty', JSON.stringify([pro.getStructureEvents().length, pro.getMtfScanResults().length]))
+  expect(structurePanel() === null && scannerPanel() === null, 'both panels unmount when empty', 'panel still present')
+
+  // 7) A destroy after the last replacement leaves nothing behind.
+  destroy()
+  await settle()
+  expect(document.querySelector('.klinecharts-pro-structure-event-list') === null, 'destroy removes the structure panel', 'panel present')
+  create()
+  await settle()
+  pro.setStructureEvents(projectedEvents)
+  pro.setMtfScanResults(projectedRows)
+  await settle()
+  const rebuilt = view()
+  expect(rebuilt.structureRows === projectedEvents.length && rebuilt.scannerRows === 1, 'a fresh chart takes the same projection', JSON.stringify(rebuilt))
+  const finalEvents = pro.getStructureEvents()
+  destroy()
+
+  window.__p73 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    facts: {
+      events: projectedEvents.length,
+      pivots: PIVOTS.length,
+      trend: structure !== null && structure.ok ? structure.trend : null,
+      ids: projectedEvents.map(event => event.id),
+      row: projectedRows[0] ?? null,
+      finalEvents
+    },
+    errors
+  }
+  document.title = window.__p73.passed === window.__p73.total && errors.length === 0 ? 'P73 OK' : 'P73 FAILED'
+</script>
+</body>
+</html>
