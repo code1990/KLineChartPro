@@ -27,7 +27,7 @@ import { SelectDataSourceItem, Loading } from './component'
 import {
   PeriodBar, DrawingBar, IndicatorModal, TimezoneModal, SettingModal,
   ScreenshotModal, IndicatorSettingModal, SymbolSearchModal, DrawingObjectModal, DrawingContextMenu, DateRangeModal, ReplayModal,
-  PineLikeScriptPanel, MtfScanner
+  PineScriptPanel, MtfScanner, StructureEventList
 } from './widget'
 
 import type { MtfScannerLayout } from './widget/mtf-scanner'
@@ -51,11 +51,16 @@ import {
   registerStructureEventOverlay, STRUCTURE_EVENT_GROUP_ID, STRUCTURE_EVENT_OVERLAY_NAME,
   type StructureEvent, type StructureEventClickCallback
 } from './structure-event'
+import {
+  createStructureEventFilter, getStructureEventListLayout, getStructureEventVisualState,
+  type StructureEventFilter, type StructureEventFilterToggle
+} from './structure-event-list'
 import { createMtfScanResultSnapshot, createMtfScanResults, isMtfScannerCompact, type MtfScanResult, type MtfScanResultClickCallback } from './mtf-scan'
 import { createAlertRules, createReplayConfig, createReplayData, getAlertEvents, getReplayCursor, type AlertEvent, type AlertRule, type ReplayConfig, type ReplayState } from './replay-alert'
-import type { PineLikeCompiledScript, PineLikeScriptDeclaration } from './script/declaration'
-import { createPineLikeRuntime, type PineLikeRuntime, type PineLikeScriptStatus } from './script/runtime'
-import { createPineLikeScriptWorker } from './script/worker-entry'
+import { migrateLegacyPineLikeScripts } from './script/declaration'
+import type { PineScriptCompiled, PineScriptDeclaration } from './script/declaration'
+import { createPineScriptRuntime, type PineScriptHandle, type PineScriptRuntime, type PineScriptStatus } from './script/runtime'
+import { createPineScriptWorker } from './script/worker'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: Omit<ChartPro, 'destroy'>) => void
@@ -202,13 +207,25 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   let replayTimer: ReturnType<typeof setInterval> | null = null
   const structureEventCallbacks = new Set<StructureEventClickCallback>()
   const mtfScanCallbacks = new Set<MtfScanResultClickCallback>()
+  // F4 keeps the list state private: a filter and one selected id, both
+  // in-memory only. Nothing here is a public setter, a Workspace field or a
+  // second copy of the facts.
+  const [structureEventFilter, setStructureEventFilter] = createSignal<StructureEventFilter>(createStructureEventFilter())
+  const [selectedStructureEventId, setSelectedStructureEventId] = createSignal<string | null>(null)
+  const [structureEventListCollapsed, setStructureEventListCollapsed] = createSignal(false)
+  // The list never floats over the chart: it takes a column, a block under the
+  // chart, or a strip along that same axis, and the chart is resized to match.
+  // `contentWidth` is measured on the chart container, so an embedded narrow
+  // chart docks the panels even inside a wide window.
+  const [contentWidth, setContentWidth] = createSignal(0)
+  const structureEventListLayout = () => getStructureEventListLayout(contentWidth(), structureEventListCollapsed())
   // The scanner never floats over the chart: it takes a column, a block under
-  // the chart, or only its header, and the chart is resized to match. `compact`
-  // is measured on the chart container, so an embedded narrow chart gets the
-  // docked layout even inside a wide window.
+  // the chart, or only its header, and the chart is resized to match.
   const [mtfScannerCollapsed, setMtfScannerCollapsed] = createSignal(false)
-  const [mtfScannerCompact, setMtfScannerCompact] = createSignal(false)
-  const mtfScannerLayout = (): MtfScannerLayout => mtfScannerCollapsed() ? 'strip' : (mtfScannerCompact() ? 'bottom' : 'side')
+  const mtfScannerLayout = (): MtfScannerLayout => mtfScannerCollapsed() ? 'strip' : (isMtfScannerCompact(contentWidth()) ? 'bottom' : 'side')
+  // Event id to the overlay Core created for it: the only way to address one
+  // layer style through the public `overrideOverlay` filter.
+  let structureEventOverlayIds = new Map<string, string>()
 
   const [indicatorSettingModalParams, setIndicatorSettingModalParams] = createSignal({
     visible: false, indicatorName: '', paneId: '', calcParams: [] as Array<any>
@@ -241,44 +258,64 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
    * no template export, no style edit, and they are re-created from the
    * declarations after an import instead of being read back from `indicators`.
    */
-  const pineLikeRuntime: PineLikeRuntime = createPineLikeRuntime({ createWorker: createPineLikeScriptWorker })
-  const pineLikeIndicators = new Map<string, string>()
+  const pineScriptRuntime: PineScriptRuntime = createPineScriptRuntime({
+    createWorker: createPineScriptWorker,
+    // The runtime discovers plot slots asynchronously (it needs the worker to
+    // parse the source), so the indicator itself is created from this callback
+    // rather than from `apply()`'s return value.
+    onScriptReady: handle => { onScriptReady(handle) }
+  })
+  const pineScriptIndicators = new Map<string, string>()
   // Declaration snapshot for the read-only status panel. The runtime stays the
   // single source of truth; this signal only tells the panel that the list was
   // replaced (and therefore that polling has to re-arm).
-  const [pineLikeDeclarations, setPineLikeDeclarations] = createSignal<PineLikeScriptDeclaration[]>([])
+  const [pineScriptDeclarations, setPineScriptDeclarations] = createSignal<PineScriptDeclaration[]>([])
 
-  const isPineLikeIndicator = (indicator: Indicator): boolean => [...pineLikeIndicators.values()].includes(indicator.id)
+  const isPineScriptIndicator = (indicator: Indicator): boolean => [...pineScriptIndicators.values()].includes(indicator.id)
 
-  const removePineLikeIndicators = (): void => {
-    pineLikeIndicators.forEach(indicatorId => { widget?.removeIndicator({ id: indicatorId }) })
-    pineLikeIndicators.clear()
-  }
-
-  const applyPineLikeScripts = (scripts: PineLikeCompiledScript[]): void => {
-    removePineLikeIndicators()
-    pineLikeRuntime.apply(scripts).forEach(handle => {
-      const indicatorId = widget?.createIndicator({
-        name: handle.name,
-        paneId: 'candle_pane',
-        visible: handle.visible,
-        extendData: handle.token
-      }, true) ?? null
-      if (indicatorId !== null) {
-        pineLikeIndicators.set(handle.id, indicatorId)
-      }
-    })
-    setPineLikeDeclarations(pineLikeRuntime.getDeclarations())
+  const removePineScriptIndicators = (): void => {
+    pineScriptIndicators.forEach(indicatorId => { widget?.removeIndicator({ id: indicatorId }) })
+    pineScriptIndicators.clear()
   }
 
   /**
-   * Replaces the whole script list. Validation happens before any mutation, so a
-   * rejected list leaves the chart, the worker and the previous statuses intact.
+   * Creates the one Core indicator a script draws into. Called once per
+   * successful revision, after the runtime has learned the plot slots.
    */
-  const setPineLikeScripts = (declarations: unknown): boolean => {
-    const compiled = pineLikeRuntime.compile(declarations)
+  function onScriptReady (handle: PineScriptHandle): void {
+    // A late callback from a superseded revision must not add a line back after
+    // the list was replaced: only the token of a live entry is accepted.
+    if (!pineScriptRuntime.getDeclarations().some(declaration => declaration.id === handle.id)) return
+    const indicatorId = widget?.createIndicator({
+      name: handle.name,
+      paneId: 'candle_pane',
+      visible: handle.visible,
+      extendData: handle.token
+    }, true) ?? null
+    if (indicatorId !== null) {
+      pineScriptIndicators.set(handle.id, indicatorId)
+    }
+  }
+
+  const applyPineScripts = (scripts: PineScriptCompiled[]): void => {
+    removePineScriptIndicators()
+    // `apply` returns immediately; each script's indicator is created from
+    // `onScriptReady` once its plot slots are known, which is why the caller
+    // must not expect indicators to exist when this function returns.
+    pineScriptRuntime.apply(scripts)
+    setPineScriptDeclarations(pineScriptRuntime.getDeclarations())
+  }
+
+  /**
+   * Replaces the whole script list. Structural validation happens before any
+   * mutation, so a rejected list leaves the chart, the workers and the previous
+   * statuses intact. Syntax and semantics are reported per script as an `error`
+   * status, because only the worker can parse them.
+   */
+  const setPineScripts = (declarations: unknown): boolean => {
+    const compiled = pineScriptRuntime.compile(declarations)
     if (!compiled.ok) return false
-    applyPineLikeScripts(compiled.scripts)
+    applyPineScripts(compiled.scripts)
     return true
   }
 
@@ -365,7 +402,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   const seriesStyleTargets = (): Array<{ key: string, text: string, kind: 'indicator' | 'overlay', id: string }> => {
-    const indicators = (widget?.getIndicators() ?? []).filter(indicator => !isComparisonIndicator(indicator) && !isPineLikeIndicator(indicator) && indicator.figures[0]?.type === 'line').map(indicator => ({
+    const indicators = (widget?.getIndicators() ?? []).filter(indicator => !isComparisonIndicator(indicator) && !isPineScriptIndicator(indicator) && indicator.figures[0]?.type === 'line').map(indicator => ({
       key: `indicator:${indicator.id}`, text: indicator.shortName || indicator.name, kind: 'indicator' as const, id: indicator.id
     }))
     const overlays = (widget?.getOverlays() ?? []).filter(overlay => overlay.currentStep === -1 && lineStyleOverlayNames.has(overlay.name)).map(overlay => ({
@@ -824,12 +861,32 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
    */
   const removeStructureEventOverlays = (): void => {
     widget?.removeOverlay({ groupId: STRUCTURE_EVENT_GROUP_ID })
+    structureEventOverlayIds = new Map()
+  }
+
+  /**
+   * Writes the temporary layer style of every fact: the selected one is drawn
+   * a little heavier, the ones the filter hides fade out. Both are plain style
+   * overrides on the private group, so nothing is deleted, recomputed or
+   * rewritten, and passing `normal` restores the fixed projection exactly.
+   */
+  const applyStructureEventStyles = (): void => {
+    const selection = selectedStructureEventId()
+    const filter = structureEventFilter()
+    structureEvents().forEach(event => {
+      const overlayId = structureEventOverlayIds.get(event.id)
+      if (overlayId === undefined) return
+      widget?.overrideOverlay({
+        id: overlayId,
+        styles: createStructureEventOverlayStyles(event, getStructureEventVisualState(event, filter, selection))
+      })
+    })
   }
 
   const applyStructureEvents = (events: StructureEvent[]): void => {
     removeStructureEventOverlays()
     events.forEach(event => {
-      widget?.createOverlay({
+      const overlayId = widget?.createOverlay({
         name: STRUCTURE_EVENT_OVERLAY_NAME,
         groupId: STRUCTURE_EVENT_GROUP_ID,
         paneId: 'candle_pane',
@@ -842,11 +899,22 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         extendData: { label: getStructureEventLabel(event), event: { ...event } },
         onClick: ({ overlay }) => {
           const clicked = readStructureEvent(overlay.extendData)
-          if (clicked !== null) structureEventCallbacks.forEach(callback => callback(clicked))
+          if (clicked === null) return
+          // Selection first, the host callback second: the list and the layer
+          // agree before an application code path can run.
+          setSelectedStructureEventId(clicked.id)
+          applyStructureEventStyles()
+          structureEventCallbacks.forEach(callback => callback(clicked))
         }
       })
+      if (typeof overlayId === 'string') structureEventOverlayIds.set(event.id, overlayId)
     })
+    // A selection only survives a replacement if the fact itself survived.
+    const ids = new Set(events.map(event => event.id))
+    const selection = selectedStructureEventId()
+    if (selection !== null && !ids.has(selection)) setSelectedStructureEventId(null)
     setStructureEventList(events.map(event => ({ ...event })))
+    applyStructureEventStyles()
   }
 
   /**
@@ -859,6 +927,31 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     if (!compiled.ok) return false
     applyStructureEvents(compiled.events)
     return true
+  }
+
+  /**
+   * A filter chip only changes what is visible and how loud it is drawn. The
+   * facts, their Workspace representation and the host callback payload are
+   * untouched, so turning a chip back on restores the previous layer exactly.
+   */
+  const toggleStructureEventFilter = (toggle: StructureEventFilterToggle): void => {
+    setStructureEventFilter(filter => {
+      const values = filter[toggle.group] as string[]
+      const next = values.includes(toggle.value) ? values.filter(item => item !== toggle.value) : [...values, toggle.value]
+      return { ...filter, [toggle.group]: next }
+    })
+    applyStructureEventStyles()
+  }
+
+  /**
+   * A row click selects the fact and asks the chart to look at it. `goToDate` is
+   * the public navigation path: a timestamp that is not loaded simply cannot be
+   * found, so the selection is kept and no error is raised.
+   */
+  const goToStructureEvent = (event: StructureEvent): void => {
+    setSelectedStructureEventId(event.id)
+    applyStructureEventStyles()
+    goToDate(event.timestamp)
   }
 
   /**
@@ -901,23 +994,29 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         return serialized
       })
       .filter((overlay): overlay is WorkspaceOverlay => overlay !== null)
-    const indicators = widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator) && !isPineLikeIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? []
+    const indicators = widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator) && !isPineScriptIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? []
     // Source text is exported only as part of this field, and only when the host
     // declared scripts: a chart without scripts keeps an unchanged workspace.
-    const pineLikeScripts = pineLikeRuntime.getDeclarations()
+    const pineScripts = pineScriptRuntime.getDeclarations()
     // The structure layer is saved as facts, not as overlays: the group is
     // excluded above so the same event cannot come back twice.
     const savedStructureEvents = structureEvents()
-    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: normalizeCoreCandleType(chartStyles.candle.type) } }, cssVariables: { ...cssVariables() }, indicators, overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })), ...(pineLikeScripts.length === 0 ? {} : { pineLikeScripts }), ...(savedStructureEvents.length === 0 ? {} : { structureEvents: savedStructureEvents.map(event => ({ ...event })) }) }
+    return { version: 1, symbol: symbol(), period: period(), theme: theme(), locale: locale(), timezone: timezone().key, styles: { ...chartStyles, candle: { ...chartStyles.candle, type: normalizeCoreCandleType(chartStyles.candle.type) } }, cssVariables: { ...cssVariables() }, indicators, overlays, priceScale: { ...priceScale() }, priceScales: getPriceScales(), chartEvents: chartEvents().map(event => ({ ...event })), comparisons: getComparisons(), ...(Object.keys(option).length === 0 ? {} : { option }), ...(replay === undefined ? {} : { replay }), alerts: alertRules().map(rule => ({ ...rule })), ...(pineScripts.length === 0 ? {} : { pineScripts }), ...(savedStructureEvents.length === 0 ? {} : { structureEvents: savedStructureEvents.map(event => ({ ...event })) }) }
   }
 
   const importWorkspace = (workspace: unknown): boolean => {
     if (!isWorkspace(workspace) || !widget) return false
     // The script field is validated first: an invalid declaration must not
     // remove a single indicator or overlay, and must not stop a replay either.
-    let importedScripts: PineLikeCompiledScript[] = []
-    if (workspace.pineLikeScripts !== undefined) {
-      const compiled = pineLikeRuntime.compile(workspace.pineLikeScripts)
+    let importedScripts: PineScriptCompiled[] = []
+    // v1.8.3 workspaces carry the old field name and the v1 language. It is
+    // rewritten into Pine v6 here, once, so the export side only ever writes
+    // `pineScripts`; a form with no equivalent keeps its source and surfaces as
+    // an error status instead of disappearing.
+    const legacyScripts = (workspace as { pineLikeScripts?: unknown }).pineLikeScripts
+    const workspaceScripts = workspace.pineScripts ?? (legacyScripts === undefined ? undefined : migrateLegacyPineLikeScripts(legacyScripts).declarations)
+    if (workspaceScripts !== undefined) {
+      const compiled = pineScriptRuntime.compile(workspaceScripts)
       if (!compiled.ok) return false
       importedScripts = compiled.scripts
     }
@@ -997,8 +1096,8 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     }
     // `widget.removeIndicator()` above dropped the previous script lines, so the
     // imported declarations are applied last: the chart ends in the same state a
-    // fresh `pineLikeScripts` option would produce.
-    applyPineLikeScripts(importedScripts)
+    // fresh `pineScripts` option would produce.
+    applyPineScripts(importedScripts)
     // `widget.removeOverlay()` during the import already dropped the previous
     // structure layer, so the imported facts are applied last, in one pass.
     applyStructureEvents(importedStructureEvents)
@@ -1035,7 +1134,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getSymbol: () => symbol(),
     setPeriod: updatePeriod,
     getPeriod: () => period(),
-    exportIndicatorTemplates: (): IndicatorTemplate[] => widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator) && !isPineLikeIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? [],
+    exportIndicatorTemplates: (): IndicatorTemplate[] => widget?.getIndicators().filter(indicator => !isComparisonIndicator(indicator) && !isPineScriptIndicator(indicator)).map(indicator => createIndicatorTemplate(indicator, indicatorStyleEdits.get(indicator.id))) ?? [],
     applyIndicatorTemplate: (template: IndicatorTemplate): boolean => {
       if (!isIndicatorTemplate(template)) {
         return false
@@ -1101,9 +1200,9 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     getPriceScale: () => ({ ...priceScale() }),
     getPriceScales,
     setAxisPriceScale: updateAxisPriceScale,
-    setPineLikeScripts: (declarations: PineLikeScriptDeclaration[]) => setPineLikeScripts(declarations),
-    getPineLikeScripts: () => pineLikeRuntime.getDeclarations(),
-    getPineLikeScriptStatuses: (): PineLikeScriptStatus[] => pineLikeRuntime.getStatuses(),
+    setPineScripts: (declarations: PineScriptDeclaration[]) => setPineScripts(declarations),
+    getPineScripts: () => pineScriptRuntime.getDeclarations(),
+    getPineScriptStatuses: (): PineScriptStatus[] => pineScriptRuntime.getStatuses(),
     setStructureEvents,
     getStructureEvents: () => structureEvents().map(event => ({ ...event })),
     onStructureEventClick: callback => {
@@ -1378,10 +1477,10 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       }
     })
     setSubIndicators(subIndicatorMap)
-    if (props.pineLikeScripts.length > 0) {
+    if (props.pineScripts.length > 0) {
       // The list was already validated when the option object was built; a
       // rejected list cannot reach this point (the constructor throws first).
-      setPineLikeScripts(props.pineLikeScripts)
+      setPineScripts(props.pineScripts)
     }
     if (props.structureEvents.length > 0) {
       // Same contract: the constructor validated the list, and the setter
@@ -1427,14 +1526,14 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
       }
     })
 
-    // The scanner takes real space from the chart instead of covering it, so
-    // the chart has to re-measure when the container crosses the compact
-    // threshold. Measured on the container: an embedded narrow chart decides
-    // for itself, regardless of the window size.
+    // Both panels take real space from the chart instead of covering it, so the
+    // chart has to re-measure when the container crosses their thresholds. The
+    // width is measured on the container: an embedded narrow chart decides for
+    // itself, regardless of the window size.
     if (typeof ResizeObserver !== 'undefined' && contentRef !== undefined) {
       const observer = new ResizeObserver(entries => {
         const width = entries.length === 0 ? 0 : entries[entries.length - 1].contentRect.width
-        setMtfScannerCompact(isMtfScannerCompact(width))
+        setContentWidth(width)
       })
       observer.observe(contentRef)
       onCleanup(() => { observer.disconnect() })
@@ -1444,7 +1543,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   onCleanup(() => {
     // Terminating the worker settles every pending calculation, so no Promise
     // outlives the chart and no late answer can reach a disposed indicator.
-    pineLikeRuntime.dispose()
+    pineScriptRuntime.dispose()
     clearReplayTimer()
     ;(widget as unknown as CoreOptionApi | null)?.unsubscribeAction('onLegendToggle', handleLegendToggle)
     ;(widget as unknown as CoreOptionApi | null)?.unsubscribeAction('onVisibleRangeChange', handleVisibleRangeChange)
@@ -1464,14 +1563,14 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     widget?.setSymbol(toChartSymbol(s))
   })
 
-  // The scanner changes the chart box without a window resize: appearing,
+  // The panels change the chart box without a window resize: appearing,
   // collapsing or docking under the chart all change its size, so the canvas
   // is re-measured here instead of waiting for the next browser resize.
-  let scannerBoxKey = ''
+  let panelBoxKey = ''
   createEffect(() => {
-    const key = `${mtfScanResults().length > 0}|${mtfScannerLayout()}`
-    if (key === scannerBoxKey) return
-    scannerBoxKey = key
+    const key = `${mtfScanResults().length > 0}|${mtfScannerLayout()}|${structureEvents().length > 0}|${structureEventListLayout()}`
+    if (key === panelBoxKey) return
+    panelBoxKey = key
     widget?.resize()
   })
 
@@ -1636,6 +1735,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
         ref={contentRef}
         class="klinecharts-pro-content"
         data-mtf-scanner={mtfScanResults().length > 0 ? mtfScannerLayout() : undefined}
+        data-structure-list={structureEvents().length > 0 ? structureEventListLayout() : undefined}
         data-drawing-bar-visible={drawingBarVisible()}>
         <Show when={loadingVisible()}>
           <Loading/>
@@ -1691,9 +1791,19 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
           ref={widgetRef}
           class='klinecharts-pro-widget'
           data-drawing-bar-visible={drawingBarVisible()}/>
-        <PineLikeScriptPanel
-          scripts={pineLikeDeclarations()}
-          getStatuses={() => pineLikeRuntime.getStatuses()}/>
+        <PineScriptPanel
+          scripts={pineScriptDeclarations()}
+          getStatuses={() => pineScriptRuntime.getStatuses()}/>
+        <StructureEventList
+          locale={props.locale}
+          events={structureEvents()}
+          filter={structureEventFilter()}
+          selectedId={selectedStructureEventId()}
+          layout={structureEventListLayout()}
+          pricePrecision={symbol()?.pricePrecision ?? 2}
+          onToggleFilter={toggleStructureEventFilter}
+          onToggleCollapse={() => { setStructureEventListCollapsed(collapsed => !collapsed) }}
+          onSelect={goToStructureEvent}/>
         <MtfScanner
           locale={props.locale}
           results={mtfScanResults()}

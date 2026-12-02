@@ -1,25 +1,61 @@
 /**
- * v1.8.3 Pine-like scripts, version 1: the numeric limits shared by the public
- * validation, the worker and the runtime.
+ * P6: limits shared by the public validation and the runtime.
  *
- * They live in their own module so the worker bundle imports constants only —
- * it must not pull the parser or any main-thread code.
+ * The numbers mirror `WORKER_LIMITS` in `pine-script-ts` rather than importing
+ * it: the main thread must not pull the interpreter into the host bundle, and
+ * the worker string already carries the real enforcement. `limits.test.ts`
+ * pins every value against `WORKER_LIMITS`, so the two can never drift.
  */
 
-/** At most this many scripts can be declared for one chart. */
-export const MAX_PINE_LIKE_SCRIPTS = 8
+/** Language version this build accepts and declares to the host. */
+export const PINE_SCRIPT_LANGUAGE_VERSION = 6
 
-/** Maximum source text size, measured in UTF-8 bytes. */
-export const MAX_PINE_LIKE_SOURCE_BYTES = 8 * 1024
+/** At most this many scripts per chart. Four scripts already allow 128 plots. */
+export const MAX_PINE_SCRIPTS = 4
 
-/** One calculation may cover at most this many bars. */
-export const MAX_PINE_LIKE_BARS = 50_000
+/** Maximum source size in UTF-8 bytes; mirrors `WORKER_LIMITS.maxSourceBytes`. */
+export const MAX_PINE_SCRIPT_SOURCE_BYTES = 16 * 1024
 
-/** A calculation that does not answer within this budget kills the worker. */
-export const PINE_LIKE_WORKER_DEADLINE_MS = 2_000
+/** Maximum bars per calculation; mirrors `WORKER_LIMITS.maxBars`. */
+export const MAX_PINE_SCRIPT_BARS = 2000
 
-/** Language version this build parses and evaluates. */
-export const PINE_LIKE_LANGUAGE_VERSION = 1
+/** Maximum top-level statements; mirrors `WORKER_LIMITS.maxStatements`. */
+export const MAX_PINE_SCRIPT_STATEMENTS = 128
+
+/** Maximum top-level `plot` calls; mirrors `WORKER_LIMITS.maxPlots`. */
+export const MAX_PINE_SCRIPT_PLOTS = 32
+
+/** Wall-clock budget for one calculation; mirrors `WORKER_LIMITS.timeoutMs`. */
+export const PINE_SCRIPT_TIMEOUT_MS = 1000
 
 /** Internal Core registration prefix; never a display name. */
-export const PINE_LIKE_SCRIPT_NAME_PREFIX = '__pro_pine_like'
+export const PINE_SCRIPT_NAME_PREFIX = '__pro_pine_v6'
+
+/** Prefix of the legend label; display only. */
+export const PINE_SCRIPT_LABEL_PREFIX = 'Pine: '
+
+/**
+ * One colour per plot slot. None of them is in Core's default palette, so a
+ * script line can never be mistaken for a built-in one, and two slots never
+ * share a colour.
+ */
+export const PINE_SCRIPT_PLOT_COLORS: readonly string[] = Object.freeze([
+  '#FF00FF',
+  '#00FFFF',
+  '#FFD400',
+  '#7CFF6B',
+  '#FF6B9D',
+  '#8AB4FF',
+  '#FFA24A',
+  '#C77DFF'
+])
+
+/** Colour for plot slot `index`, wrapping when a script declares more slots. */
+export function plotColor (index: number): string {
+  return PINE_SCRIPT_PLOT_COLORS[index % PINE_SCRIPT_PLOT_COLORS.length] ?? (PINE_SCRIPT_PLOT_COLORS[0] as string)
+}
+
+/** Figure key of plot slot `index`; part of the indicator point shape. */
+export function plotFigureKey (index: number): string {
+  return `plot${index}`
+}

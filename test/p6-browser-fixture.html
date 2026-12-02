@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * P6 production-build fixture.
+   *
+   * It loads the built `dist/klinecharts-pro.js`, so the inlined Pine v6 worker
+   * string, the Blob URL factory and the Core indicator path are all the shipped
+   * ones. 160 bars are used so the viewport is filled and Pro's loading mask is
+   * removed (fewer bars leave the pre-existing mask defect in the way).
+   *
+   * The values themselves are asserted in Node against `pine-script-ts` goldens;
+   * this page is about the integration: a real worker runs behind the chart, the
+   * line reaches the canvas, the workspace round-trips, and nothing leaks.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  const createBar = index => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.15 * index
+    return {
+      timestamp: 1700000000000 + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  }
+  const DATA = Array.from({ length: 160 }, (_, index) => createBar(index))
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  const SOURCE = '//@version=6\nindicator("SMA 5")\nplot(ta.sma(close, 5), "avg")\n'
+  const BAD = '//@version=6\nnope = missing + 1\nplot(nope)\n'
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = (scripts) => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'P6', name: 'Pine v6 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    pineScripts: scripts
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const waitReady = async (pro, timeout = 6000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  const magentas = () => {
+    let count = 0
+    for (const canvas of document.querySelectorAll('canvas')) {
+      const context = canvas.getContext('2d')
+      if (context === null) continue
+      let data
+      try { data = context.getImageData(0, 0, canvas.width, canvas.height).data } catch { continue }
+      for (let index = 0; index < data.length; index += 4) {
+        // Plot slot 0 is #FF00FF: a magenta-dominant pixel cannot be candle,
+        // grid or axis ink.
+        if (data[index] > 200 && data[index + 1] < 80 && data[index + 2] > 200) count += 1
+      }
+    }
+    return count
+  }
+
+  // 1) A valid script draws one line and settles.
+  let pro = makePro([{ id: 'sma', languageVersion: 6, source: SOURCE, visible: true }])
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'script reaches ready', JSON.stringify(statuses))
+
+  await settle()
+  expect(magentas() > 20, 'the plot line reaches the canvas', `${magentas()} magenta pixels`)
+
+  const exported = pro.exportWorkspace()
+  expect(Array.isArray(exported.pineScripts) && exported.pineScripts.length === 1, 'workspace exports the declaration', JSON.stringify(exported.pineScripts))
+  expect(exported.pineScripts?.[0]?.source === SOURCE, 'workspace keeps the source text', exported.pineScripts?.[0]?.source?.slice(0, 40))
+  expect(exported.pineScripts?.[0]?.languageVersion === 6, 'workspace writes version 6', exported.pineScripts?.[0]?.languageVersion)
+
+  // 2) Script indicators are not host indicators: they never leak into the
+  //    template export the way a user indicator would.
+  const templates = pro.exportIndicatorTemplates()
+  expect(templates.every(template => !String(template.name).startsWith('__pro_pine_v6')), 'script lines stay out of the indicator export', JSON.stringify(templates.map(template => template.name)))
+
+  // 3) A broken script reports a positioned error instead of throwing.
+  pro.setPineScripts([{ id: 'bad', languageVersion: 6, source: BAD, visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  const bad = statuses[0]
+  expect(bad?.state === 'error', 'a broken script reports an error', JSON.stringify(bad))
+  expect(typeof bad?.line === 'number' && bad.line >= 2, 'the error carries a line', JSON.stringify(bad))
+  expect(typeof bad?.code === 'string' && bad.code.length > 0, 'the error carries a code', bad?.code)
+
+  // 4) A structurally invalid list is refused without touching the chart.
+  const before = pro.getPineScriptStatuses()
+  const accepted = pro.setPineScripts([{ id: 'dup', languageVersion: 6, source: SOURCE, visible: true }, { id: 'dup', languageVersion: 6, source: SOURCE, visible: true }])
+  expect(accepted === false, 'a duplicate id is refused', String(accepted))
+  expect(JSON.stringify(pro.getPineScriptStatuses()) === JSON.stringify(before), 'a refused list leaves the chart untouched', 'statuses changed')
+
+  // 5) The legacy workspace field is migrated on import.
+  pro.setPineScripts([])
+  await settle()
+  const legacyWorkspace = {
+    ...pro.exportWorkspace(),
+    pineLikeScripts: [{ id: 'legacy', languageVersion: 1, source: 'indicator("Legacy SMA")\nlength = 5\nplot(sma(close, length))\n', visible: true }]
+  }
+  delete legacyWorkspace.pineScripts
+  const imported = pro.importWorkspace(legacyWorkspace)
+  await settle()
+  expect(imported === true, 'a v1 workspace imports', String(imported))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.id === 'legacy' && statuses[0]?.state === 'ready', 'the v1 script is rewritten and runs', JSON.stringify(statuses))
+
+  // 6) destroy/rebuild leaves nothing behind.
+  pro.destroy()
+  pro = null
+  await settle()
+  expect(terminated.length === created.length, 'every worker is terminated on destroy', `${created.length} created / ${terminated.length} terminated`)
+
+  pro = makePro([{ id: 'sma', languageVersion: 6, source: SOURCE, visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt chart runs again', JSON.stringify(statuses))
+  pro.destroy()
+
+  window.__p6 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    created: created.length,
+    terminated: terminated.length,
+    errors
+  }
+  document.title = window.__p6.passed === window.__p6.total && errors.length === 0 ? 'P6 OK' : 'P6 FAILED'
+</script>
+</body>
+</html>

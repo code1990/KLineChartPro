@@ -75,18 +75,27 @@
     opacity: 0;
   }
   &-content {
+    // Shared reservation for the in-chart panels. A panel only declares what it
+    // takes on its own axis; the chart subtracts all of it in one place, so two
+    // panels compose instead of overwriting each other's width. The defaults are
+    // zero, which leaves a chart with no panel exactly where it was.
+    --pro-drawing-width: @drawing-bar-width;
+    --pro-panel-list-width: 0px;
+    --pro-panel-list-height: 0px;
+    --pro-panel-scan-width: 0px;
+    --pro-panel-scan-height: 0px;
     position: relative;
     display: flex;
     flex-direction: row;
     width: 100%;
     height: @widget-height;
+    &[data-drawing-bar-visible="false"] {
+      --pro-drawing-width: 0px;
+    }
   }
   &-widget {
-    width: @widget-width;
-    height: 100%;
-    margin-left: 0;
-    &[data-drawing-bar-visible="false"] {
-      width: 100%;
-    }
+    width: calc(100% - var(--pro-drawing-width) - var(--pro-panel-list-width) - var(--pro-panel-scan-width));
+    height: calc(100% - var(--pro-panel-list-height) - var(--pro-panel-scan-height));
+    margin-left: var(--pro-panel-list-width);
   }
 }

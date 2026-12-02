@@ -1,122 +1,49 @@
 /**
- * v1.8.3 Pine-like scripts, version 1: the worker side of the protocol.
+ * P6: the main-thread worker factory.
  *
- * This module is the only place a script runs outside the main thread. It is
- * bundled on its own by the `virtual:pine-like-worker-source` plugin and turned
- * into a module worker by `worker-entry.ts`, so the code that runs there is the
- * reviewed evaluator, not a copy.
- *
- * The worker is deliberately dumb: it re-validates the request, re-validates the
- * AST (version, shape, window, function, series) and returns one value per bar
- * or a stable error code. It never evaluates JavaScript from the source text and
- * never keeps state between messages.
+ * The package ships two formats (ESM and UMD) and only a Blob URL behaves the
+ * same in both, so the worker travels as an inlined string rather than as a file
+ * resolved against `import.meta.url` — which UMD does not have. The string is
+ * produced at build time by the `virtual:pine-script-worker-source` plugin from
+ * `worker-entry.ts`, so what runs in the worker is the reviewed entry that
+ * imports `pine-script-ts`, not a copy of it.
  */
 
-import { evaluatePineLike } from './evaluate'
-import { MAX_PINE_LIKE_BARS, PINE_LIKE_LANGUAGE_VERSION } from './limits'
-import type { PineLikeProgram } from './parser'
+/// <reference path="./virtual-modules.d.ts" />
 
-export interface PineLikeWorkerRequest {
-  type: 'calc'
-  id: string
-  revision: string
-  generation: number
-  program: PineLikeProgram
-  /** One entry per bar; `null` stands for a bar without a finite close. */
-  closes: Array<number | null>
-}
+import type { WorkerPort } from 'pine-script-ts'
 
-export interface PineLikeWorkerResult {
-  type: 'result'
-  id: string
-  revision: string
-  generation: number
-  values: Array<number | null>
-}
+import workerSource from 'virtual:pine-script-worker-source'
 
-export interface PineLikeWorkerError {
-  type: 'error'
-  id: string
-  revision: string
-  generation: number
-  error: { code: string, line: number, column: number }
-}
-
-/** A message that could not be understood at all; echoed without ids. */
-export interface PineLikeWorkerInvalid {
-  type: 'invalid'
-}
-
-export type PineLikeWorkerResponse = PineLikeWorkerResult | PineLikeWorkerError | PineLikeWorkerInvalid
-
-function isRecord (value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function errorResponse (
-  request: Pick<PineLikeWorkerRequest, 'id' | 'revision' | 'generation'>,
-  code: string,
-  line = 1,
-  column = 1
-): PineLikeWorkerError {
-  return { type: 'error', id: request.id, revision: request.revision, generation: request.generation, error: { code, line, column } }
-}
+/** The inlined worker bundle, exposed for the build-size assertion in tests. */
+export const PINE_SCRIPT_WORKER_SOURCE: string = workerSource
 
 /**
- * Pure request handler. `worker.ts` wires it to `postMessage`; unit tests call
- * it directly, which is why the message shape is validated here rather than
- * trusted from the channel.
+ * Creates one module worker. Returns `null` when the environment has no Worker
+ * (SSR, jsdom, an old browser): the runtime then reports `E_WORKER_UNAVAILABLE`
+ * and draws empty points instead of silently computing on the main thread.
  */
-export function handlePineLikeWorkerRequest (value: unknown): PineLikeWorkerResponse {
-  if (!isRecord(value) || value.type !== 'calc') return { type: 'invalid' }
-  const { id, revision, generation, program, closes } = value
-  if (typeof id !== 'string' || typeof revision !== 'string' || !Number.isInteger(generation) || (generation as number) <= 0) {
-    return { type: 'invalid' }
+export function createPineScriptWorker (): WorkerPort | null {
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return null
   }
-  const request = { id, revision, generation: generation as number }
-  if (!isRecord(program) || program.languageVersion !== PINE_LIKE_LANGUAGE_VERSION) {
-    return errorResponse(request, 'E_UNSUPPORTED_FEATURE')
+  let url: string
+  let worker: Worker
+  try {
+    url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }))
+    worker = new Worker(url, { type: 'module' })
+  } catch {
+    return null
   }
-  if (!Array.isArray(closes)) {
-    return errorResponse(request, 'E_RUNTIME')
-  }
-  if (closes.length > MAX_PINE_LIKE_BARS) {
-    return errorResponse(request, 'E_LIMIT')
-  }
-  for (let index = 0; index < closes.length; index++) {
-    const close = closes[index]
-    if (close !== null && (typeof close !== 'number' || !Number.isFinite(close))) {
-      // A forged message must not smuggle a non-number into the evaluator.
-      return errorResponse(request, 'E_RUNTIME')
+  return {
+    postMessage: message => { worker.postMessage(message) },
+    addEventListener: (type, listener) => { worker.addEventListener(type, listener as EventListener) },
+    removeEventListener: (type, listener) => { worker.removeEventListener(type, listener as EventListener) },
+    terminate: () => {
+      worker.terminate()
+      // The worker has copied the script by now; release the Blob URL so
+      // repeated destroy/rebuild cycles do not accumulate object URLs.
+      URL.revokeObjectURL(url)
     }
   }
-  const bars = closes.map(close => ({ close }))
-  const evaluated = evaluatePineLike(program as unknown as PineLikeProgram, bars)
-  if (!evaluated.ok) {
-    return errorResponse(request, evaluated.error.code, evaluated.error.line, evaluated.error.column)
-  }
-  const values = evaluated.evaluation.values.map(value => (typeof value === 'number' && Number.isFinite(value) ? value : null))
-  return { type: 'result', id: request.id, revision: request.revision, generation: request.generation, values }
 }
-
-/**
- * Wires the handler to the worker global scope.
- *
- * The guard keeps a plain `import` in a DOM environment (unit tests, SSR) from
- * registering a listener: only a real dedicated worker has `postMessage` and no
- * `document`.
- */
-export function connectPineLikeWorker (scope: unknown): boolean {
-  if (!isRecord(scope) || typeof scope.postMessage !== 'function' || typeof scope.addEventListener !== 'function') return false
-  if (scope.document !== undefined) return false
-  const worker = scope as unknown as {
-    postMessage: (message: unknown) => void
-    addEventListener: (type: 'message', listener: (event: { data: unknown }) => void) => void
-  }
-  worker.addEventListener('message', event => {
-    worker.postMessage(handlePineLikeWorkerRequest(event.data))
-  })
-  return true
-}
-
-connectPineLikeWorker(globalThis)

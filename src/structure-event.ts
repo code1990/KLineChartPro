@@ -172,16 +172,39 @@ export function getStructureEventColor (event: StructureEvent): string {
   return event.direction === 'bullish' ? STRUCTURE_EVENT_BULLISH_COLOR : STRUCTURE_EVENT_BEARISH_COLOR
 }
 
+/**
+ * Three visual states of one fact. `normal` is the projection F2 owns; the
+ * other two are temporary layer styles written with `overrideOverlay` while a
+ * list selection or a filter is active, and every state names the same keys so
+ * going back to `normal` restores the projection exactly.
+ */
+export type StructureEventVisualState = 'normal' | 'highlight' | 'dim'
+
+/** `#RRGGBB` to `rgba()`: the fade keeps the hue readable instead of turning grey. */
+function withAlpha (hex: string, alpha: number): string {
+  const r = parseInt(hex.slice(1, 3), 16)
+  const g = parseInt(hex.slice(3, 5), 16)
+  const b = parseInt(hex.slice(5, 7), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
 /** Confirmed breaks are solid, provisional ones dashed; both colours are fixed. */
-export function createStructureEventOverlayStyles (event: StructureEvent): OverlayCreate['styles'] {
+export function createStructureEventOverlayStyles (event: StructureEvent, state: StructureEventVisualState = 'normal'): OverlayCreate['styles'] {
   const color = getStructureEventColor(event)
+  const dim = state === 'dim'
+  const highlighted = state === 'highlight'
   return {
-    line: { color, size: 1, style: event.confirmed ? 'solid' : 'dashed', dashedValue: [4, 4] },
+    line: {
+      color: dim ? withAlpha(color, 0.32) : color,
+      size: highlighted ? 2 : 1,
+      style: event.confirmed ? 'solid' : 'dashed',
+      dashedValue: [4, 4]
+    },
     text: {
-      color: '#FFFFFF',
-      size: 10,
+      color: dim ? 'rgba(255, 255, 255, 0.62)' : '#FFFFFF',
+      size: highlighted ? 11 : 10,
       weight: 'bold',
-      backgroundColor: color,
+      backgroundColor: dim ? withAlpha(color, 0.32) : color,
       paddingLeft: 4,
       paddingRight: 4,
       paddingTop: 2,

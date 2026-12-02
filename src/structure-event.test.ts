@@ -135,6 +135,32 @@ describe('structure event projection', () => {
     expect(styles.line!.color).toBe(styles.text!.backgroundColor)
   })
 
+  it('highlights without changing the fixed colour', () => {
+    const normal = createStructureEventOverlayStyles(event())!
+    const highlighted = createStructureEventOverlayStyles(event(), 'highlight')!
+    expect(highlighted.line).toMatchObject({ color: STRUCTURE_EVENT_BULLISH_COLOR, size: 2 })
+    expect(highlighted.text).toMatchObject({ backgroundColor: STRUCTURE_EVENT_BULLISH_COLOR, size: 11 })
+    expect(highlighted.line!.style).toBe(normal.line!.style)
+  })
+
+  it('dims to a translucent version of the same hue and keeps the line type', () => {
+    const dimmed = createStructureEventOverlayStyles(event({ confirmed: false, direction: 'bearish' }), 'dim')!
+    expect(dimmed.line!.color).toBe('rgba(242, 54, 69, 0.32)')
+    expect(dimmed.line!.style).toBe('dashed')
+    expect(dimmed.text!.backgroundColor).toBe('rgba(242, 54, 69, 0.32)')
+    expect(dimmed.text!.color).toBe('rgba(255, 255, 255, 0.62)')
+  })
+
+  it('names the same style keys in every state, so restoring overwrites all of them', () => {
+    const states = ['normal', 'highlight', 'dim'] as const
+    const shapes = states.map(state => {
+      const styles = createStructureEventOverlayStyles(event(), state)!
+      return { line: Object.keys(styles.line!).sort(), text: Object.keys(styles.text!).sort() }
+    })
+    expect(shapes[1]).toEqual(shapes[0])
+    expect(shapes[2]).toEqual(shapes[0])
+  })
+
   it('reads an immutable snapshot back from overlay extendData', () => {
     const source = event()
     const read = readStructureEvent({ label: getStructureEventLabel(source), event: { ...source } })

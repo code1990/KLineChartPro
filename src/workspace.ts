@@ -7,7 +7,7 @@ import type { ChartEvent } from './chart-event'
 import type { AlertRule, ReplayConfig } from './replay-alert'
 import type { ComparisonSeries } from './comparison-series'
 import type { StructureEvent } from './structure-event'
-import type { PineLikeScriptDeclaration } from './script/declaration'
+import type { PineScriptDeclaration } from './script/declaration'
 
 export interface WorkspaceOverlay {
   name: string
@@ -40,12 +40,12 @@ export interface Workspace {
   comparisons?: ComparisonSeries[]
   option?: ChartOption
   /**
-   * Restricted Pine-like declarations. The field is optional so exports from
+   * Pine v6 declarations. The field is optional so exports from
    * before v1.8.3 keep importing; when present it is validated as a whole before
    * the chart is touched. It contains source text, which is user-visible
    * configuration data and must not be copied into logs, events or screenshots.
    */
-  pineLikeScripts?: PineLikeScriptDeclaration[]
+  pineScripts?: PineScriptDeclaration[]
   /**
    * Host-provided BoS/ChoCH facts. Optional so a workspace saved before v1.9
    * keeps importing; when present the whole list is validated before the chart

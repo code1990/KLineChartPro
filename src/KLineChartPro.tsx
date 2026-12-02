@@ -30,8 +30,8 @@ import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-alert'
 import { createStructureEvents, type StructureEvent, type StructureEventClickCallback } from './structure-event'
 import { createMtfScanResults, type MtfScanResult, type MtfScanResultClickCallback } from './mtf-scan'
-import { compilePineLikeDeclarations, type PineLikeScriptDeclaration } from './script/declaration'
-import type { PineLikeScriptStatus } from './script/runtime'
+import { compilePineScriptDeclarations, type PineScriptDeclaration } from './script/declaration'
+import type { PineScriptStatus } from './script/runtime'
 
 const Logo = (
   <svg class="logo" viewBox="0 0 80 92">
@@ -51,13 +51,13 @@ export default class KLineChartPro implements ChartPro {
     } else {
       this._container = options.container as HTMLElement
     }
-    if (options.pineLikeScripts !== undefined) {
+    if (options.pineScripts !== undefined) {
       // Atomic rejection: an invalid list must not produce a chart that draws a
       // subset of the requested scripts, so the constructor fails before the
       // component is mounted.
-      const compiled = compilePineLikeDeclarations(options.pineLikeScripts)
+      const compiled = compilePineScriptDeclarations(options.pineScripts)
       if (!compiled.ok) {
-        throw new Error(`Invalid pineLikeScripts: ${compiled.error.message}`)
+        throw new Error(`Invalid pineScripts: ${compiled.error.message}`)
       }
     }
     if (options.structureEvents !== undefined) {
@@ -115,7 +115,7 @@ export default class KLineChartPro implements ChartPro {
           datafeed={options.datafeed}
           structureEvents={options.structureEvents ?? []}
           mtfScanResults={options.mtfScanResults ?? []}
-          pineLikeScripts={options.pineLikeScripts ?? []}/>
+          pineScripts={options.pineScripts ?? []}/>
       ),
       this._container
     )
@@ -331,16 +331,16 @@ export default class KLineChartPro implements ChartPro {
     return this._chartApi!.setAxisPriceScale(target, options)
   }
 
-  setPineLikeScripts (declarations: PineLikeScriptDeclaration[]): boolean {
-    return this._chartApi!.setPineLikeScripts(declarations)
+  setPineScripts (declarations: PineScriptDeclaration[]): boolean {
+    return this._chartApi!.setPineScripts(declarations)
   }
 
-  getPineLikeScripts (): PineLikeScriptDeclaration[] {
-    return this._chartApi!.getPineLikeScripts()
+  getPineScripts (): PineScriptDeclaration[] {
+    return this._chartApi!.getPineScripts()
   }
 
-  getPineLikeScriptStatuses (): PineLikeScriptStatus[] {
-    return this._chartApi!.getPineLikeScriptStatuses()
+  getPineScriptStatuses (): PineScriptStatus[] {
+    return this._chartApi!.getPineScriptStatuses()
   }
 
   setStructureEvents (events: StructureEvent[]): boolean {

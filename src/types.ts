@@ -25,8 +25,8 @@ import type { ChartEvent, ChartEventClickCallback } from './chart-event'
 import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-alert'
 import type { StructureEvent, StructureEventClickCallback } from './structure-event'
 import type { MtfScanResult, MtfScanResultClickCallback } from './mtf-scan'
-import type { PineLikeScriptDeclaration } from './script/declaration'
-import type { PineLikeScriptStatus } from './script/runtime'
+import type { PineScriptDeclaration } from './script/declaration'
+import type { PineScriptStatus } from './script/runtime'
 
 export type ProCssVariables = Partial<Record<
   '--klinecharts-pro-primary-color' |
@@ -225,11 +225,11 @@ export interface ChartProOptions {
    */
   mtfScanResults?: MtfScanResult[]
   /**
-   * Restricted version-1 Pine-like scripts to draw. Validated as a whole: an
-   * invalid list is rejected (the constructor throws, `setPineLikeScripts`
+   * Pine v6 scripts to draw. Structurally validated as a whole: an
+   * invalid list is rejected (the constructor throws, `setPineScripts`
    * returns `false`) instead of applying the valid part.
    */
-  pineLikeScripts?: PineLikeScriptDeclaration[]
+  pineScripts?: PineScriptDeclaration[]
 }
 
 export interface ChartPro {
@@ -289,9 +289,9 @@ export interface ChartPro {
   getPriceScale(): PriceScaleOptions
   getPriceScales(): AxisPriceScale[]
   setAxisPriceScale(target: Pick<AxisPriceScale, 'paneId' | 'axisId'>, options: Partial<PriceScaleOptions>): boolean
-  setPineLikeScripts(declarations: PineLikeScriptDeclaration[]): boolean
-  getPineLikeScripts(): PineLikeScriptDeclaration[]
-  getPineLikeScriptStatuses(): PineLikeScriptStatus[]
+  setPineScripts(declarations: PineScriptDeclaration[]): boolean
+  getPineScripts(): PineScriptDeclaration[]
+  getPineScriptStatuses(): PineScriptStatus[]
   setStructureEvents(events: StructureEvent[]): boolean
   getStructureEvents(): StructureEvent[]
   onStructureEventClick(callback: StructureEventClickCallback): () => void

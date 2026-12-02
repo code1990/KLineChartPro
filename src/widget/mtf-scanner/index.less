@@ -21,25 +21,19 @@
 @mtf-scanner-status-error: #e5484d;
 
 // ---------------------------------------------------------------- chart box
+// The scanner declares only its own axis; `src/index.less` subtracts every
+// panel's reservation from the chart in one place, so the structure event list
+// and the scanner compose instead of overwriting each other.
 .klinecharts-pro-content[data-mtf-scanner="side"] {
-  .klinecharts-pro-widget {
-    width: calc(100% - @drawing-bar-width - @mtf-scanner-width);
-  }
-  .klinecharts-pro-widget[data-drawing-bar-visible="false"] {
-    width: calc(100% - @mtf-scanner-width);
-  }
+  --pro-panel-scan-width: @mtf-scanner-width;
 }
 
 .klinecharts-pro-content[data-mtf-scanner="bottom"] {
-  .klinecharts-pro-widget {
-    height: calc(100% - clamp(120px, @mtf-scanner-bottom-height, 320px));
-  }
+  --pro-panel-scan-height: clamp(120px, @mtf-scanner-bottom-height, 320px);
 }
 
 .klinecharts-pro-content[data-mtf-scanner="strip"] {
-  .klinecharts-pro-widget {
-    height: calc(100% - @mtf-scanner-strip-height);
-  }
+  --pro-panel-scan-height: @mtf-scanner-strip-height;
 }
 
 // ------------------------------------------------------------------- panel
@@ -60,21 +54,21 @@
     top: 0;
     right: 0;
     bottom: 0;
-    width: @mtf-scanner-width;
+    width: var(--pro-panel-scan-width);
     border-left: solid 1px var(--klinecharts-pro-border-color);
   }
   &[data-layout="bottom"],
   &[data-layout="strip"] {
-    left: @drawing-bar-width;
+    left: calc(var(--pro-drawing-width) + var(--pro-panel-list-width));
     right: 0;
     bottom: 0;
     border-top: solid 1px var(--klinecharts-pro-border-color);
   }
   &[data-layout="bottom"] {
-    height: clamp(120px, @mtf-scanner-bottom-height, 320px);
+    height: var(--pro-panel-scan-height);
   }
   &[data-layout="strip"] {
-    height: @mtf-scanner-strip-height;
+    height: var(--pro-panel-scan-height);
   }
   .scanner-header {
     display: flex;
@@ -206,12 +200,5 @@
     &[data-status="loading"] .status {
       color: var(--klinecharts-pro-text-second-color);
     }
-  }
-}
-
-.klinecharts-pro-content[data-drawing-bar-visible="false"] {
-  .klinecharts-pro-mtf-scanner[data-layout="bottom"],
-  .klinecharts-pro-mtf-scanner[data-layout="strip"] {
-    left: 0;
   }
 }

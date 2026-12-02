@@ -1,130 +1,153 @@
-import { describe, expect, it } from 'vitest'
+/**
+ * P6: structural declaration validation and v1 migration.
+ *
+ * Syntax and semantics are deliberately NOT covered here: they need the
+ * interpreter, which lives in the worker, so they surface as an `error` status
+ * (see `runtime.test.ts`) instead of a rejected list.
+ */
+
+import { describe, expect, test } from 'vitest'
 
 import {
-  compilePineLikeDeclarations,
-  fingerprintPineLikeSource,
-  getPineLikeScriptName,
-  toPineLikeDeclaration,
-  type PineLikeScriptDeclaration
+  compilePineScriptDeclarations,
+  fingerprintPineScriptSource,
+  getPineScriptName,
+  migrateLegacyPineLikeScripts,
+  utf8Length
 } from './declaration'
-import { MAX_PINE_LIKE_SCRIPTS, MAX_PINE_LIKE_SOURCE_BYTES } from './limits'
+import { MAX_PINE_SCRIPTS, MAX_PINE_SCRIPT_SOURCE_BYTES } from './limits'
 
-const SMA = ['indicator("SMA close", overlay = true)', 'length = 20', 'plot(sma(close, length))', ''].join('\n')
-const EMA = ['indicator("EMA close", overlay = true)', 'length = 20', 'plot(ema(close, length))', ''].join('\n')
+function declaration (overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id: 'a', languageVersion: 6, source: '//@version=6\nplot(close)\n', visible: true, ...overrides }
+}
 
-const declaration = (overrides: Partial<PineLikeScriptDeclaration> = {}): PineLikeScriptDeclaration => ({
-  id: 'sma',
-  languageVersion: 1,
-  source: SMA,
-  visible: true,
-  ...overrides
-})
-
-describe('compilePineLikeDeclarations', () => {
-  it('derives the registration key from the prefix, the version, the id and the source fingerprint', () => {
-    const result = compilePineLikeDeclarations([declaration()])
+describe('compilePineScriptDeclarations', () => {
+  test('accepts a well-formed list and derives revision and name', () => {
+    const result = compilePineScriptDeclarations([declaration()])
     expect(result.ok).toBe(true)
     if (!result.ok) return
     const [script] = result.scripts
-    expect(script.name).toBe(getPineLikeScriptName('sma', fingerprintPineLikeSource(SMA)))
-    expect(script.name.startsWith('__pro_pine_like_v1_sma_')).toBe(true)
-    expect(script.title).toBe('SMA close')
-    expect(script.fn).toBe('sma')
-    expect(script.revision).toBe(fingerprintPineLikeSource(SMA))
+    expect(script?.id).toBe('a')
+    expect(script?.languageVersion).toBe(6)
+    expect(script?.revision).toBe(fingerprintPineScriptSource(script?.source ?? ''))
+    expect(script?.name).toContain(script?.revision ?? '')
   })
 
-  it('keeps the parsed title out of the key and turns a changed source into a new key', () => {
-    const first = compilePineLikeDeclarations([declaration()])
-    const second = compilePineLikeDeclarations([declaration({ source: EMA })])
-    if (!first.ok || !second.ok) throw new Error('expected both declarations to compile')
-    // Same title would still be different sources.
-    expect(second.scripts[0].title).toBe('EMA close')
-    expect(second.scripts[0].name).not.toBe(first.scripts[0].name)
-    expect(second.scripts[0].revision).not.toBe(first.scripts[0].revision)
+  test('an empty list is valid', () => {
+    expect(compilePineScriptDeclarations([]).ok).toBe(true)
   })
 
-  it('accepts eight scripts and rejects the ninth', () => {
-    const eight = Array.from({ length: MAX_PINE_LIKE_SCRIPTS }, (_, index) => declaration({ id: `s${index}` }))
-    expect(compilePineLikeDeclarations(eight).ok).toBe(true)
-    const ninth = compilePineLikeDeclarations([...eight, declaration({ id: 's9' })])
-    expect(ninth.ok).toBe(false)
-    if (ninth.ok) return
-    expect(ninth.error.code).toBe('E_DECLARATION_LIMIT')
-    expect(ninth.error.index).toBe(-1)
-  })
-
-  it('rejects ids outside the ASCII allow-list', () => {
-    for (const id of ['', ' has space', 'a'.repeat(65), '中文', 'a.b', 12 as unknown as string]) {
-      const result = compilePineLikeDeclarations([declaration({ id })])
-      expect(result.ok).toBe(false)
-      if (result.ok) continue
-      expect(result.error.code).toBe('E_DECLARATION')
-      expect(result.error.index).toBe(0)
-    }
-  })
-
-  it('accepts the allow-listed characters and a 64 character id', () => {
-    const id = 'a'.repeat(64)
-    expect(compilePineLikeDeclarations([declaration({ id })]).ok).toBe(true)
-    expect(compilePineLikeDeclarations([declaration({ id: 'A-z_0-9' })]).ok).toBe(true)
-  })
-
-  it('rejects duplicate ids', () => {
-    const result = compilePineLikeDeclarations([declaration(), declaration({ source: EMA })])
+  test('rejects a non-array', () => {
+    const result = compilePineScriptDeclarations({})
     expect(result.ok).toBe(false)
     if (result.ok) return
-    expect(result.error.message).toContain('more than once')
+    expect(result.error.code).toBe('E_DECLARATION')
+    expect(result.error.index).toBe(-1)
+  })
+
+  test('rejects version 1: the legacy field goes through migration instead', () => {
+    const result = compilePineScriptDeclarations([declaration({ languageVersion: 1 })])
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.index).toBe(0)
+  })
+
+  test('rejects an invalid id and reports the index', () => {
+    const result = compilePineScriptDeclarations([declaration(), declaration({ id: 'has space' })])
+    expect(result.ok).toBe(false)
+    if (result.ok) return
     expect(result.error.index).toBe(1)
   })
 
-  it('measures the source limit in bytes, not characters', () => {
-    // 8192 ASCII bytes are accepted; a multibyte source of the same length is not.
-    const padded = `${SMA}${'x'.repeat(MAX_PINE_LIKE_SOURCE_BYTES - SMA.length)}`
-    expect(new TextEncoder().encode(padded).length).toBe(MAX_PINE_LIKE_SOURCE_BYTES)
-    // The padded text no longer parses, but the size check passes first.
-    const oversized = compilePineLikeDeclarations([declaration({ source: `${SMA}${'x'.repeat(MAX_PINE_LIKE_SOURCE_BYTES)}` })])
-    expect(oversized.ok).toBe(false)
-    if (oversized.ok) return
-    expect(oversized.error.code).toBe('E_DECLARATION_SOURCE')
-    const multibyte = compilePineLikeDeclarations([declaration({ source: `${SMA}${'中'.repeat(MAX_PINE_LIKE_SOURCE_BYTES / 2)}` })])
-    expect(multibyte.ok).toBe(false)
-    if (multibyte.ok) return
-    expect(multibyte.error.code).toBe('E_DECLARATION_SOURCE')
-  })
-
-  it('rejects an unknown language version, a bad visibility flag and a non-array input', () => {
-    const version = compilePineLikeDeclarations([declaration({ languageVersion: 2 as unknown as 1 })])
-    expect(version.ok).toBe(false)
-    if (!version.ok) expect(version.error.message).toContain('language version 1')
-    const visible = compilePineLikeDeclarations([declaration({ visible: 'yes' as unknown as boolean })])
-    expect(visible.ok).toBe(false)
-    const list = compilePineLikeDeclarations({ pineLikeScripts: [] })
-    expect(list.ok).toBe(false)
-    if (!list.ok) expect(list.error.index).toBe(-1)
-  })
-
-  it('reports the parser position of an invalid source instead of accepting a prefix', () => {
-    const result = compilePineLikeDeclarations([declaration({ source: 'indicator("x")\nlength = 20\nplot(wma(close, length))' })])
+  test('rejects a duplicate id within one list', () => {
+    const result = compilePineScriptDeclarations([declaration(), declaration()])
     expect(result.ok).toBe(false)
     if (result.ok) return
-    expect(result.error.code).toBe('E_DECLARATION_PARSE')
-    expect(result.error.message).toContain('E_UNKNOWN_FUNCTION')
-    expect(result.error.message).toContain('line 3')
+    expect(result.error.message).toContain('more than once')
   })
 
-  it('keeps the declaration free of compiled artifacts', () => {
-    const result = compilePineLikeDeclarations([declaration()])
-    if (!result.ok) throw new Error('expected a compiled script')
-    const copy = toPineLikeDeclaration(result.scripts[0])
-    expect(Object.keys(copy).sort()).toEqual(['id', 'languageVersion', 'source', 'visible'])
-    expect(JSON.parse(JSON.stringify(copy))).toEqual(copy)
+  test('rejects a source above the byte limit, measured in UTF-8', () => {
+    const ascii = 'a'.repeat(MAX_PINE_SCRIPT_SOURCE_BYTES)
+    expect(compilePineScriptDeclarations([declaration({ source: ascii })]).ok).toBe(true)
+    expect(compilePineScriptDeclarations([declaration({ source: `${ascii}a` })]).ok).toBe(false)
+    // 6 000 code units is 18 000 bytes: a `length` check would have let it pass.
+    const wide = '中'.repeat(6000)
+    expect(wide.length).toBeLessThan(MAX_PINE_SCRIPT_SOURCE_BYTES)
+    const result = compilePineScriptDeclarations([declaration({ source: wide })])
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('E_DECLARATION_SOURCE')
+  })
+
+  test('rejects more scripts than the chart accepts', () => {
+    const list = Array.from({ length: MAX_PINE_SCRIPTS + 1 }, (_, index) => declaration({ id: `s${index}` }))
+    const result = compilePineScriptDeclarations(list)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('E_DECLARATION_LIMIT')
+  })
+
+  test('does not parse: a syntactically broken source still compiles', () => {
+    const result = compilePineScriptDeclarations([declaration({ source: 'not pine at all' })])
+    expect(result.ok).toBe(true)
   })
 })
 
-describe('fingerprintPineLikeSource', () => {
-  it('is stable for equal text and changes with the text', () => {
-    expect(fingerprintPineLikeSource(SMA)).toBe(fingerprintPineLikeSource(SMA))
-    expect(fingerprintPineLikeSource(SMA)).not.toBe(fingerprintPineLikeSource(`${SMA}\n`))
-    expect(fingerprintPineLikeSource('')).toMatch(/^[0-9a-f]{16}$/)
+describe('derived keys', () => {
+  test('a changed source changes the registration key', () => {
+    const one = compilePineScriptDeclarations([declaration({ source: '//@version=6\nplot(close)\n' })])
+    const two = compilePineScriptDeclarations([declaration({ source: '//@version=6\nplot(open)\n' })])
+    expect(one.ok && two.ok).toBe(true)
+    if (!one.ok || !two.ok) return
+    expect(one.scripts[0]?.name).not.toBe(two.scripts[0]?.name)
+  })
+
+  test('the name carries id and revision', () => {
+    expect(getPineScriptName('abc', 'deadbeef')).toContain('abc')
+    expect(getPineScriptName('abc', 'deadbeef')).toContain('deadbeef')
+  })
+
+  test('utf8Length counts bytes, not code units', () => {
+    expect(utf8Length('abc')).toBe(3)
+    expect(utf8Length('中')).toBe(3)
+    expect('中'.length).toBe(1)
+  })
+})
+
+describe('migrateLegacyPineLikeScripts', () => {
+  const legacy = (source: string, id = 'old'): Record<string, unknown> => ({ id, languageVersion: 1, source, visible: true })
+
+  test('rewrites sma and ema into the approved whitelist', () => {
+    const sma = migrateLegacyPineLikeScripts([legacy('indicator("SMA close", overlay = true)\nlength = 20\nplot(sma(close, length))\n')])
+    expect(sma.migrated).toBe(1)
+    expect(sma.rejected).toBe(0)
+    expect(sma.declarations[0]?.source).toContain('//@version=6')
+    expect(sma.declarations[0]?.source).toContain('plot(ta.sma(close, length))')
+    expect(sma.declarations[0]?.languageVersion).toBe(6)
+
+    const ema = migrateLegacyPineLikeScripts([legacy('indicator("EMA")\nlength = 9\nplot(ema(close, 9))\n')])
+    expect(ema.declarations[0]?.source).toContain('plot(ta.ema(close, 9))')
+  })
+
+  test('keeps the original source when rsi has no Pine v6 equivalent', () => {
+    const source = 'indicator("RSI close", overlay = true)\nlength = 20\nplot(rsi(close, length))\n'
+    const migrated = migrateLegacyPineLikeScripts([legacy(source, 'rsi-1')])
+    expect(migrated.migrated).toBe(0)
+    expect(migrated.rejected).toBe(1)
+    // The source is preserved on purpose: the worker reports a positioned
+    // diagnostic instead of the script silently disappearing.
+    expect(migrated.declarations[0]?.source).toBe(source)
+    expect(migrated.declarations[0]?.id).toBe('rsi-1')
+  })
+
+  test('a shape the rewriter does not recognise is kept, not dropped', () => {
+    const migrated = migrateLegacyPineLikeScripts([legacy('plot(1)\n', 'odd')])
+    expect(migrated.declarations).toHaveLength(1)
+    expect(migrated.rejected).toBe(1)
+  })
+
+  test('a non-array migrates to an empty list', () => {
+    expect(migrateLegacyPineLikeScripts(null).declarations).toEqual([])
+    expect(migrateLegacyPineLikeScripts([null, 1, 'x']).declarations).toEqual([])
   })
 })

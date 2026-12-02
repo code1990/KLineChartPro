@@ -145,5 +145,15 @@
   "mtf_status": "Status",
   "mtf_updated": "Updated",
   "mtf_collapse": "Collapse scanner",
-  "mtf_expand": "Expand scanner"
+  "mtf_expand": "Expand scanner",
+  "structure_events": "Structure events",
+  "structure_event": "Event",
+  "structure_kind": "Kind",
+  "structure_direction": "Direction",
+  "structure_state": "State",
+  "structure_level": "Level",
+  "structure_time": "Time",
+  "structure_empty": "No events match the filters",
+  "structure_collapse": "Collapse structure events",
+  "structure_expand": "Expand structure events"
 }

@@ -1,69 +1,70 @@
 /**
- * Entry point of the Pine-like module.
+ * Entry point of the Pine v6 script module.
  *
- * It exists so the browser fixtures can load the language, the declaration
- * validator and the runtime from one module. It is intentionally NOT exported
+ * It exists so the browser fixtures can load the declaration validator, the
+ * protocol and the runtime from one module. It is intentionally NOT exported
  * from `src/index.ts` as a namespace: the product API is the small, serializable
- * surface on `ChartPro` (`pineLikeScripts`, `setPineLikeScripts`,
- * `getPineLikeScripts`, `getPineLikeScriptStatuses`).
+ * surface on `ChartPro` (`pineScripts`, `setPineScripts`, `getPineScripts`,
+ * `getPineScriptStatuses`).
  *
- * `worker-entry.ts` is deliberately excluded: it imports the inlined worker
- * source through a Vite virtual module, which only exists inside a Vite build.
+ * `worker-entry.ts` is deliberately excluded: it is worker-side code that
+ * installs the message handler on `globalThis` and must never run on the main
+ * thread. `worker.ts` imports the inlined worker source through a Vite virtual
+ * module, which only exists inside a Vite build.
  */
 
 export {
-  PINE_LIKE_LANGUAGE_VERSION,
-  PINE_LIKE_SAMPLE,
-  PINE_LIKE_EMA_SAMPLE,
-  PINE_LIKE_RSI_SAMPLE,
-  PINE_LIKE_SAMPLES,
-  PINE_LIKE_NAME_PREFIX,
-  PINE_LIKE_FIGURE_KEY,
-  PINE_LIKE_LINE_COLOR,
-  PINE_LIKE_LINE_COLORS,
-  compilePineLike,
-  createPineLikeIndicatorTemplate,
-  createPineLikeTemplateFromSource,
-  pineLikeFunctionOf,
-  evaluatePineLike,
-  evaluateSma,
-  evaluateEma,
-  evaluateRsi,
-  parsePineLike,
-  tokenizePineLike
-} from './pine-like'
-
-export type { PineLikePoint } from './pine-like'
-export type { PineLikeError, PineLikeErrorCode } from './tokens'
-export type {
-  PineLikeProgram,
-  PineLikeStatement,
-  PineLikeCall,
-  PineLikeExpression,
-  PineLikeFunctionName,
-  PineLikeIndicatorStatement,
-  PineLikeAssignmentStatement,
-  PineLikePlotStatement
-} from './parser'
-
-export {
-  MAX_PINE_LIKE_BARS,
-  MAX_PINE_LIKE_SCRIPTS,
-  MAX_PINE_LIKE_SOURCE_BYTES,
-  PINE_LIKE_SCRIPT_NAME_PREFIX,
-  PINE_LIKE_WORKER_DEADLINE_MS
+  MAX_PINE_SCRIPT_BARS,
+  MAX_PINE_SCRIPTS,
+  MAX_PINE_SCRIPT_PLOTS,
+  MAX_PINE_SCRIPT_SOURCE_BYTES,
+  MAX_PINE_SCRIPT_STATEMENTS,
+  PINE_SCRIPT_LABEL_PREFIX,
+  PINE_SCRIPT_LANGUAGE_VERSION,
+  PINE_SCRIPT_NAME_PREFIX,
+  PINE_SCRIPT_PLOT_COLORS,
+  PINE_SCRIPT_TIMEOUT_MS,
+  plotColor,
+  plotFigureKey
 } from './limits'
 
 export {
-  compilePineLikeDeclarations,
-  fingerprintPineLikeSource,
-  getPineLikeScriptName,
-  toPineLikeDeclaration
+  compilePineScriptDeclarations,
+  fingerprintPineScriptSource,
+  getPineScriptName,
+  migrateLegacyPineLikeScripts,
+  toPineScriptDeclaration,
+  utf8Length
 } from './declaration'
 
-export { createPineLikeRuntime, createPineLikeScriptTemplate } from './runtime'
-export { handlePineLikeWorkerRequest, connectPineLikeWorker } from './worker'
+export {
+  toPineScriptBars
+} from './protocol'
 
-export type { PineLikeScriptDeclaration, PineLikeCompiledScript, PineLikeDeclarationError, PineLikeDeclarationResult } from './declaration'
-export type { PineLikeRuntime, PineLikeRuntimeOptions, PineLikeScriptHandle, PineLikeScriptStatus, PineLikeWorkerPort } from './runtime'
-export type { PineLikeWorkerRequest, PineLikeWorkerResult, PineLikeWorkerError, PineLikeWorkerResponse } from './worker'
+export {
+  createPineScriptRuntime,
+  createPineScriptTemplate
+} from './runtime'
+
+export type {
+  PineScriptDeclaration,
+  PineScriptCompiled,
+  PineScriptDeclarationError,
+  PineScriptDeclarationResult
+} from './declaration'
+export type {
+  PineScriptBar,
+  PineScriptDiagnostic,
+  PineScriptPlot,
+  PineScriptRunResult,
+  PineScriptRunSuccess,
+  PineScriptWorkerRequest,
+  PineScriptWorkerResponse
+} from './protocol'
+export type {
+  PineScriptHandle,
+  PineScriptPoint,
+  PineScriptRuntime,
+  PineScriptRuntimeOptions,
+  PineScriptStatus
+} from './runtime'

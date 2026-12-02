@@ -152,5 +152,15 @@
   "mtf_status": "状态",
   "mtf_updated": "更新",
   "mtf_collapse": "收起扫描列表",
-  "mtf_expand": "展开扫描列表"
+  "mtf_expand": "展开扫描列表",
+  "structure_events": "结构事件",
+  "structure_event": "事件",
+  "structure_kind": "类型",
+  "structure_direction": "方向",
+  "structure_state": "状态",
+  "structure_level": "价位",
+  "structure_time": "时间",
+  "structure_empty": "没有符合筛选的事件",
+  "structure_collapse": "收起结构事件列表",
+  "structure_expand": "展开结构事件列表"
 }

@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; }
+    #chart { width: 100%; height: 620px; }
+  </style>
+</head>
+<body>
+  <div id="chart"></div>
+  <script type="module">
+    import { KLineChartPro } from '/KLineChartPro/dist/klinecharts-pro.js'
+
+    const errors = []
+    window.addEventListener('error', event => errors.push(String(event.message)))
+    window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+    const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+
+    /*
+     * 160 bars, not 40: with fewer bars than one screen the core asks for a
+     * forward page while the init callback is still on the stack, which leaves
+     * the Pro loading mask mounted (a pre-existing defect, documented in the
+     * route file). 160 bars fill the viewport, so no forward page is requested,
+     * the mask is removed, and real mouse events reach the chart.
+     *
+     * `close` is a slow sine trend with a +/-4 zigzag. The structure list takes
+     * a 288px column, so about 78 bars are on screen and their price range is
+     * roughly [108, 233]; every visible level below stays inside it, and the
+     * off-screen fact is placed entirely beyond the last bar so it cannot paint
+     * over a visible line.
+     */
+    const createBar = index => {
+      const close = 56 + 15 * Math.sin(2 * Math.PI * index / 10) + 0.9 * index + (index % 2 === 0 ? 4 : -4)
+      const open = close + 12
+      return {
+        timestamp: 1700000000000 + index * 60000,
+        open,
+        high: Math.max(open, close) + 8 + (index % 3),
+        low: Math.min(open, close) - 8 - (index % 3),
+        close,
+        volume: 100 + (index % 7) * 3
+      }
+    }
+
+    const DATA = Array.from({ length: 160 }, (_, index) => createBar(index))
+    const LAST = DATA[DATA.length - 1].timestamp
+
+    let subscription = null
+    const datafeed = {
+      searchSymbols: async () => [],
+      getHistoryKLineData: async (symbol, period, from, to) => {
+        if (Number.isFinite(to) && to < DATA[0].timestamp) return []
+        return DATA.map(bar => ({ ...bar }))
+      },
+      subscribe: (symbol, period, callback) => { subscription = callback },
+      unsubscribe: () => { subscription = null }
+    }
+
+    /*
+     * Six visible facts: two kinds x two directions x two states, plus one fact
+     * that sits entirely after the last bar. The last one is the "timestamp not
+     * loaded" case: its row must still select, report and highlight, while the
+     * chart can only refuse to find a bar.
+     */
+    const EVENTS = [
+      { id: 'bos-bull-c', kind: 'bos', direction: 'bullish', pivotTimestamp: DATA[70].timestamp, timestamp: DATA[110].timestamp, level: 215, confirmed: true },
+      { id: 'choch-bear-p', kind: 'choch', direction: 'bearish', pivotTimestamp: DATA[80].timestamp, timestamp: DATA[120].timestamp, level: 195, confirmed: false },
+      { id: 'choch-bull-c', kind: 'choch', direction: 'bullish', pivotTimestamp: DATA[90].timestamp, timestamp: DATA[130].timestamp, level: 175, confirmed: true },
+      { id: 'bos-bear-p', kind: 'bos', direction: 'bearish', pivotTimestamp: DATA[100].timestamp, timestamp: DATA[140].timestamp, level: 155, confirmed: false },
+      { id: 'bos-bull-p', kind: 'bos', direction: 'bullish', pivotTimestamp: DATA[105].timestamp, timestamp: DATA[145].timestamp, level: 135, confirmed: false },
+      { id: 'choch-bear-c', kind: 'choch', direction: 'bearish', pivotTimestamp: DATA[110].timestamp, timestamp: DATA[150].timestamp, level: 120, confirmed: true },
+      { id: 'future-bos', kind: 'bos', direction: 'bullish', pivotTimestamp: LAST + 3600000, timestamp: LAST + 86400000, level: 220, confirmed: true }
+    ]
+
+    const baseOptions = (locale = 'en-US') => ({
+      container: document.querySelector('#chart'),
+      symbol: { ticker: 'F4', name: 'Structure fixture', pricePrecision: 2, volumePrecision: 0 },
+      period: PERIOD_1M,
+      chartType: 'candlestick',
+      locale,
+      theme: 'light',
+      datafeed,
+      mainIndicators: [],
+      subIndicators: []
+    })
+
+    let pro = null
+    const clicks = []
+
+    const styleFixture = () => {
+      pro.setStyles({
+        yAxis: { size: 80 },
+        candle: {
+          bar: {
+            upColor: '#C80000', downColor: '#006400', noChangeColor: '#404040',
+            upBorderColor: '#C80000', downBorderColor: '#006400', noChangeBorderColor: '#404040',
+            upWickColor: '#C80000', downWickColor: '#006400', noChangeWickColor: '#404040'
+          },
+          priceMark: {
+            show: false,
+            high: { show: false, color: '#888888', textSize: 10, textFamily: 'sans-serif', textWeight: 'normal', textOffset: 5 },
+            low: { show: false, color: '#888888', textSize: 10, textFamily: 'sans-serif', textWeight: 'normal', textOffset: 5 },
+            last: {
+              show: false,
+              upColor: '#888888', downColor: '#888888', noChangeColor: '#888888',
+              line: { show: false }, text: { show: false }
+            }
+          }
+        }
+      })
+    }
+
+    const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 160))
+
+    const destroyInstance = () => {
+      unsubscribeClick?.()
+      unsubscribeClick = null
+      if (pro !== null) pro.destroy()
+      pro = null
+      clicks.length = 0
+    }
+
+    let unsubscribeClick = null
+
+    const attach = () => {
+      unsubscribeClick = pro.onStructureEventClick(event => clicks.push(event))
+    }
+
+    const create = async (events = EVENTS, locale = 'en-US') => {
+      destroyInstance()
+      document.querySelector('#chart').innerHTML = ''
+      pro = new KLineChartPro({ ...baseOptions(locale), structureEvents: events })
+      styleFixture()
+      attach()
+      await settle()
+      return true
+    }
+
+    const createWithoutEvents = async () => {
+      destroyInstance()
+      document.querySelector('#chart').innerHTML = ''
+      pro = new KLineChartPro(baseOptions())
+      styleFixture()
+      attach()
+      await settle()
+      return true
+    }
+
+    const setEvents = async events => {
+      const accepted = pro.setStructureEvents(events)
+      await settle()
+      return accepted
+    }
+
+    // --- pixel measurement -------------------------------------------------
+    // Candle ink is pure red/green (#C80000 / #006400). Structure ink is the
+    // fixed #089981 / #F23645; the two palettes cannot overlap at +/-12.
+    const BULL = [8, 153, 129]
+    const BEAR = [242, 54, 69]
+    /*
+     * The overlay canvas is transparent, so a dimmed line keeps its RGB and
+     * only drops its alpha (0.32 over 255 is 82); the page looks faded because
+     * of compositing, `getImageData` does not. Dim is therefore read from the
+     * alpha channel, never from a white-blended RGB guess.
+     */
+    const DIM_ALPHA_MAX = 140
+    const SOLID_ALPHA_MIN = 200
+
+    // Per channel, not a sum: a pixel either is that palette or it is not.
+    const isNear = (r, g, b, target) => Math.abs(r - target[0]) <= 12 && Math.abs(g - target[1]) <= 12 && Math.abs(b - target[2]) <= 12
+
+    const longCanvases = () => [...document.querySelectorAll('#chart canvas')]
+      .filter(canvas => canvas.width >= 400 && canvas.height >= 200)
+      .map(canvas => ({ canvas, rect: canvas.getBoundingClientRect() }))
+
+    /**
+     * Row scan of every drawing canvas. Each row counts pixels of the four
+     * structure palettes (solid and dimmed, bullish and bearish), so a tag made
+     * of one colour and white text is not mistaken for a blend of both, and a
+     * dimmed line is still recognised as ink instead of disappearing.
+     */
+    const scan = () => longCanvases().map(({ canvas, rect }) => {
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)
+      const rows = []
+      const candleColumns = new Array(canvas.width).fill(0)
+      for (let y = 0; y < canvas.height; y++) {
+        const counts = { bull: 0, bear: 0 }
+        let solid = 0, faded = 0
+        let minX = -1, maxX = -1, count = 0, sumR = 0, sumG = 0, sumB = 0
+        for (let x = 0; x < canvas.width; x++) {
+          const i = (y * canvas.width + x) * 4
+          const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3]
+          if (a < 8) continue
+          if (a > 100 && ((r > 140 && g < 40 && b < 40) || (g > 60 && g < 140 && r < 40 && b < 40))) candleColumns[x]++
+          let hue = null
+          if (isNear(r, g, b, BULL)) hue = 'bull'
+          else if (isNear(r, g, b, BEAR)) hue = 'bear'
+          if (hue === null) continue
+          counts[hue]++
+          if (a >= SOLID_ALPHA_MIN) solid++
+          else if (a <= DIM_ALPHA_MAX) faded++
+          count++
+          sumR += r; sumG += g; sumB += b
+          if (minX < 0) minX = x
+          if (x > maxX) maxX = x
+        }
+        if (count === 0) continue
+        const hue = counts.bull >= counts.bear ? 'bull' : 'bear'
+        const dim = faded > solid
+        rows.push({
+          y,
+          palette: `${dim ? 'dim' : 'solid'}-${hue}`,
+          kind: hue,
+          dim,
+          ink: count,
+          minX,
+          maxX,
+          color: [Math.round(sumR / count), Math.round(sumG / count), Math.round(sumB / count)]
+        })
+      }
+      return { w: canvas.width, h: canvas.height, left: rect.left, top: rect.top, rows, candleColumns }
+    })
+
+    /** Groups adjacent rows of the same palette into a block. */
+    const blocks = (canvas) => {
+      const out = []
+      let current = null
+      canvas.rows.forEach(row => {
+        const key = row.palette
+        if (current === null || row.y - current.y2 > 1 || row.palette !== current.palette) {
+          current = { palette: key, kind: row.kind, dim: row.dim, y1: row.y, y2: row.y, minX: row.minX, maxX: row.maxX, ink: row.ink, rows: 1, color: row.color }
+          out.push(current)
+        } else {
+          current.y2 = row.y
+          current.minX = Math.min(current.minX, row.minX)
+          current.maxX = Math.max(current.maxX, row.maxX)
+          current.ink += row.ink
+          current.rows++
+        }
+      })
+      return out
+    }
+
+    /**
+     * Structure ink on the drawing canvas. `lines` are wide, one-to-three row
+     * blocks; `tags` are blocks at least 9 rows tall. `kind` is the solid
+     * direction, `dim` marks a fact the filter faded out.
+     */
+    const structure = () => {
+      const canvases = scan()
+      const withInk = canvases.filter(canvas => canvas.rows.length > 0)
+      const canvas = withInk.length === 0 ? canvases[0] : withInk[withInk.length - 1]
+      const all = blocks(canvas)
+      const lines = all.filter(block => block.rows <= 3 && block.ink >= 40)
+      const tags = all.filter(block => block.rows >= 9)
+      const entry = block => ({
+        palette: block.palette,
+        kind: block.kind,
+        dim: block.dim,
+        y: (block.y1 + block.y2) / 2,
+        y1: block.y1,
+        y2: block.y2,
+        rows: block.rows,
+        minX: block.minX,
+        maxX: block.maxX,
+        ink: block.ink,
+        color: block.color,
+        centerX: (block.minX + block.maxX) / 2
+      })
+      return {
+        canvas: { w: canvas.w, h: canvas.h, left: canvas.left, top: canvas.top },
+        lines: lines.map(entry),
+        tags: tags.map(entry)
+      }
+    }
+
+    /** Candle clusters, used to locate the bar centre of an event timestamp. */
+    const candles = () => {
+      const canvases = scan()
+      const canvas = canvases[0]
+      const clusters = []
+      let current = null
+      canvas.candleColumns.forEach((ink, x) => {
+        if (ink === 0) return
+        if (current === null || x - current.x2 > 2) {
+          current = { x1: x, x2: x }
+          clusters.push(current)
+        } else {
+          current.x2 = x
+        }
+      })
+      return clusters.filter(cluster => cluster.x2 - cluster.x1 + 1 >= 3).map(cluster => ({ center: Math.round((cluster.x1 + cluster.x2) / 2) }))
+    }
+
+    // --- list DOM ----------------------------------------------------------
+    const panel = () => document.querySelector('.klinecharts-pro-structure-event-list')
+
+    const box = element => {
+      if (element === null) return null
+      const rect = element.getBoundingClientRect()
+      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height, right: rect.right, bottom: rect.bottom }
+    }
+
+    const rows = () => [...document.querySelectorAll('button.structure-row-button')].map(row => ({
+      cells: [...row.querySelectorAll('.structure-cell')].map(cell => cell.textContent),
+      selected: row.getAttribute('data-selected'),
+      current: row.getAttribute('aria-current'),
+      title: row.getAttribute('title'),
+      direction: row.getAttribute('data-direction'),
+      confirmation: row.getAttribute('data-confirmation'),
+      rect: box(row)
+    }))
+
+    const chips = () => [...document.querySelectorAll('button.structure-chip')].map(chip => ({
+      text: chip.textContent,
+      pressed: chip.getAttribute('aria-pressed'),
+      kind: chip.getAttribute('data-kind'),
+      direction: chip.getAttribute('data-direction'),
+      confirmation: chip.getAttribute('data-confirmation'),
+      group: chip.closest('.structure-filter')?.getAttribute('aria-label') ?? null,
+      rect: box(chip)
+    }))
+
+    /** Clicks the chip whose visible text matches, with a real mouse event. */
+    const clickChip = async text => {
+      const chip = chips().find(item => item.text === text)
+      if (chip === undefined) return false
+      // A chip is only reachable when the panel is expanded.
+      document.querySelector('button.structure-chip')?.focus?.()
+      const x = chip.rect.left + chip.rect.width / 2
+      const y = chip.rect.top + chip.rect.height / 2
+      const target = document.elementFromPoint(x, y)
+      if (target === null) return false
+      target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }))
+      await settle()
+      return true
+    }
+
+    const clickRow = async index => {
+      const row = rows()[index]
+      if (row === undefined) return false
+      const x = row.rect.left + row.rect.width / 2
+      const y = row.rect.top + row.rect.height / 2
+      const target = document.elementFromPoint(x, y)
+      if (target === null) return false
+      target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }))
+      await settle()
+      return true
+    }
+
+    const clickToggle = async () => {
+      const toggle = document.querySelector('button.structure-toggle')
+      if (toggle === null) return false
+      toggle.click()
+      await settle()
+      return true
+    }
+
+    const layout = () => {
+      const content = document.querySelector('.klinecharts-pro-content')
+      const widget = document.querySelector('.klinecharts-pro-widget')
+      const scanner = document.querySelector('.klinecharts-pro-mtf-scanner')
+      const eventPanel = panel()
+      return {
+        panel: box(eventPanel),
+        panelLayout: eventPanel?.getAttribute('data-layout') ?? null,
+        widget: box(widget),
+        content: box(content),
+        scanner: box(scanner),
+        scannerLayout: scanner?.getAttribute('data-layout') ?? null,
+        contentList: content?.getAttribute('data-structure-list') ?? null,
+        count: document.querySelector('.structure-count')?.textContent ?? null,
+        empty: document.querySelector('.structure-empty')?.textContent ?? null
+      }
+    }
+
+    const canvasBox = () => {
+      const canvas = [...document.querySelectorAll('#chart canvas')].find(item => item.width >= 400 && item.height >= 200)
+      return box(canvas)
+    }
+
+    const screenshotJpeg = async () => {
+      const button = document.querySelector('button[aria-label="Screenshot"]')
+      if (button === null) return ''
+      button.click()
+      const deadline = performance.now() + 3000
+      while (performance.now() < deadline) {
+        const image = [...document.querySelectorAll('img')].find(node => node.src.startsWith('data:image/jpeg'))
+        if (image !== undefined && image.src.length > 1000) return image.src
+        await new Promise(resolve => setTimeout(resolve, 30))
+      }
+      return ''
+    }
+
+    const jpegSize = async () => {
+      const url = await screenshotJpeg()
+      if (url === '') return { bytes: 0, width: 0, height: 0 }
+      const bitmap = await new Promise(resolve => {
+        const image = new Image()
+        image.onload = () => resolve(image)
+        image.onerror = () => resolve(null)
+        image.src = url
+      })
+      return bitmap === null ? { bytes: url.length, width: 0, height: 0 } : { bytes: url.length, width: bitmap.width, height: bitmap.height }
+    }
+
+    window.f4 = {
+      create,
+      createWithoutEvents,
+      setEvents,
+      destroy: destroyInstance,
+      events: () => pro === null ? [] : pro.getStructureEvents(),
+      eventList: () => EVENTS.map(event => ({ ...event })),
+      data: () => DATA.map(bar => ({ ...bar })),
+      canvas: () => structure(),
+      candles,
+      canvasBox,
+      layout,
+      rows,
+      chips,
+      clickChip,
+      clickRow,
+      clickToggle,
+      panelExists: () => panel() !== null,
+      clicks: () => clicks.slice(),
+      clearClicks: () => { clicks.length = 0 },
+      visibleRange: () => pro.getVisibleTimeRange(),
+      workspace: () => pro.exportWorkspace(),
+      importWorkspace: value => pro.importWorkspace(value),
+      jpegSize,
+      setChartEvents: events => pro.setChartEvents(events),
+      loadingVisible: () => document.querySelector('.klinecharts-pro-loading') !== null,
+      resize: () => window.dispatchEvent(new Event('resize')),
+      palette: { BULL, BEAR },
+      errors: () => errors.slice(),
+      settle
+    }
+
+    await create()
+    document.body.dataset.ready = 'true'
+  </script>
+</body>
+</html>

@@ -32,8 +32,11 @@
      * the mask is removed, and real mouse events reach the chart.
      *
      * `close` is a slow sine trend with a +/-4 zigzag, so the four structure
-     * levels (200/165/130/95) all sit inside the visible price range and the
-     * candle mapping can be read from candle pixels alone. `open` is offset far
+     * levels (200/180/155/130) sit inside the price range of the *visible*
+     * window and the candle mapping can be read from candle pixels alone. The
+     * F4 structure list takes a column from the chart, which narrows the window
+     * and raises its lowest price, so the levels moved up with it; the lowest
+     * level has to stay above `min(low)` of the bars on screen. `open` is offset far
      * enough that a wrong field cannot fit the same mapping.
      */
     const createBar = index => {
@@ -65,9 +68,9 @@
     /** Four facts: two directions x two kinds, confirmed and provisional each. */
     const EVENTS = [
       { id: 'bos-bull', kind: 'bos', direction: 'bullish', pivotTimestamp: DATA[80].timestamp, timestamp: DATA[110].timestamp, level: 200, confirmed: true },
-      { id: 'choch-bear', kind: 'choch', direction: 'bearish', pivotTimestamp: DATA[90].timestamp, timestamp: DATA[120].timestamp, level: 165, confirmed: false },
-      { id: 'choch-bull', kind: 'choch', direction: 'bullish', pivotTimestamp: DATA[100].timestamp, timestamp: DATA[130].timestamp, level: 130, confirmed: true },
-      { id: 'bos-bear', kind: 'bos', direction: 'bearish', pivotTimestamp: DATA[110].timestamp, timestamp: DATA[140].timestamp, level: 95, confirmed: false }
+      { id: 'choch-bear', kind: 'choch', direction: 'bearish', pivotTimestamp: DATA[90].timestamp, timestamp: DATA[120].timestamp, level: 180, confirmed: false },
+      { id: 'choch-bull', kind: 'choch', direction: 'bullish', pivotTimestamp: DATA[100].timestamp, timestamp: DATA[130].timestamp, level: 155, confirmed: true },
+      { id: 'bos-bear', kind: 'bos', direction: 'bearish', pivotTimestamp: DATA[110].timestamp, timestamp: DATA[140].timestamp, level: 130, confirmed: false }
     ]
 
     const baseOptions = () => ({

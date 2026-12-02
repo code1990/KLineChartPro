@@ -1,278 +1,313 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+/**
+ * P6: the per-chart runtime, driven by a fake worker.
+ *
+ * jsdom has no `Worker`, so the runtime is always constructed with an injected
+ * factory. The fake records what crossed the boundary and replays responses
+ * synchronously, which is enough to pin the protocol, the cache and the
+ * settlement rules without a browser.
+ */
 
 import type { KLineData } from 'klinecharts'
+import type { WorkerPort } from 'pine-script-ts'
+import { afterEach, describe, expect, test } from 'vitest'
 
-import { compilePineLikeDeclarations, type PineLikeCompiledScript, type PineLikeScriptDeclaration } from './declaration'
-import {
-  createPineLikeRuntime,
-  createPineLikeScriptTemplate,
-  type PineLikeRuntime,
-  type PineLikeScriptHandle,
-  type PineLikeWorkerPort
-} from './runtime'
-import { MAX_PINE_LIKE_BARS, PINE_LIKE_WORKER_DEADLINE_MS } from './limits'
+import { compilePineScriptDeclarations, type PineScriptCompiled } from './declaration'
+import { MAX_PINE_SCRIPT_BARS } from './limits'
+import { createPineScriptRuntime, createPineScriptTemplate, type PineScriptHandle, type PineScriptRuntime } from './runtime'
 
-const SMA = ['indicator("SMA close", overlay = true)', 'length = 3', 'plot(sma(close, length))', ''].join('\n')
-const EMA = ['indicator("EMA close", overlay = true)', 'length = 3', 'plot(ema(close, length))', ''].join('\n')
-
-const bars = (closes: number[]): KLineData[] => closes.map((close, index) => ({
-  timestamp: 1700000000000 + index * 60000, open: close, high: close + 1, low: close - 1, close, volume: 1
-}))
-
-const declaration = (overrides: Partial<PineLikeScriptDeclaration> = {}): PineLikeScriptDeclaration => ({
-  id: 'sma',
-  languageVersion: 1,
-  source: SMA,
-  visible: true,
-  ...overrides
-})
-
-const compile = (declarations: PineLikeScriptDeclaration[]): PineLikeCompiledScript[] => {
-  const result = compilePineLikeDeclarations(declarations)
-  if (!result.ok) throw new Error(result.error.message)
-  return result.scripts
+interface PostedRequest {
+  kind: string
+  id: string
+  source: string
+  bars: Array<{ timestamp: number, close: number | null }>
 }
 
-interface FakeWorker extends PineLikeWorkerPort {
-  posted: Array<Record<string, unknown>>
-  terminated: number
-  respond: (data: unknown) => void
-  emitError: () => void
-}
+class FakeWorker implements WorkerPort {
+  readonly posted: PostedRequest[] = []
+  terminations = 0
+  private readonly listeners = new Map<string, Set<(event: unknown) => void>>()
 
-function createFakeWorker (): FakeWorker {
-  const messageListeners: Array<(event: unknown) => void> = []
-  const errorListeners: Array<(event: unknown) => void> = []
-  const worker: FakeWorker = {
-    posted: [],
-    terminated: 0,
-    postMessage: message => { worker.posted.push(message as Record<string, unknown>) },
-    addEventListener: (type, listener) => {
-      if (type === 'message') messageListeners.push(listener as (event: unknown) => void)
-      else errorListeners.push(listener as (event: unknown) => void)
-    },
-    removeEventListener: (type, listener) => {
-      const list = type === 'message' ? messageListeners : errorListeners
-      const index = list.indexOf(listener as (event: unknown) => void)
-      if (index >= 0) list.splice(index, 1)
-    },
-    terminate: () => { worker.terminated++ },
-    respond: data => { [...messageListeners].forEach(listener => { listener({ data }) }) },
-    emitError: () => { [...errorListeners].forEach(listener => { listener({}) }) }
+  postMessage (message: unknown): void {
+    this.posted.push(message as PostedRequest)
   }
-  return worker
+
+  addEventListener (type: 'message' | 'error', listener: (event: unknown) => void): void {
+    const set = this.listeners.get(type) ?? new Set<(event: unknown) => void>()
+    set.add(listener)
+    this.listeners.set(type, set)
+  }
+
+  removeEventListener (type: 'message' | 'error', listener: (event: unknown) => void): void {
+    this.listeners.get(type)?.delete(listener)
+  }
+
+  terminate (): void {
+    this.terminations += 1
+  }
+
+  reply (payload: unknown): void {
+    for (const listener of this.listeners.get('message') ?? []) listener({ data: payload })
+  }
+
+  fail (): void {
+    for (const listener of this.listeners.get('error') ?? []) listener({})
+  }
+
+  get last (): PostedRequest {
+    const request = this.posted[this.posted.length - 1]
+    if (request === undefined) throw new Error('no request was posted')
+    return request
+  }
 }
 
-/** Same `calc` Core calls: the template is stateless and resolves through the token. */
-const templateCalc = createPineLikeScriptTemplate('probe', 'probe', '#fff').calc
-
-function calculate (handle: PineLikeScriptHandle, closeList: number[]): Promise<Array<{ value?: number }>> {
-  return Promise.resolve(templateCalc(bars(closeList), { extendData: handle.token } as never))
+function bars (count: number): KLineData[] {
+  return Array.from({ length: count }, (_, index) => ({
+    timestamp: 1_700_000_000_000 + index * 60_000,
+    open: 100 + index,
+    high: 101 + index,
+    low: 99 + index,
+    close: 100 + index,
+    volume: 10
+  }))
 }
 
-function setup (declarations: PineLikeScriptDeclaration[] = [declaration()], deadlineMs = 20): {
-  runtime: PineLikeRuntime
+function resultOf (values: Array<Array<number | null>>, titles = ['avg']): unknown {
+  return {
+    kind: 'result',
+    id: '',
+    result: {
+      ok: true,
+      barCount: values[0]?.length ?? 0,
+      metadata: { title: 'x' },
+      plots: values.map((series, index) => ({ title: titles[index] ?? `plot ${index + 1}`, values: series }))
+    }
+  }
+}
+
+interface Harness {
+  runtime: PineScriptRuntime
   workers: FakeWorker[]
-  handles: PineLikeScriptHandle[]
-} {
+  ready: PineScriptHandle[]
+  script: PineScriptCompiled
+}
+
+function harness (options: { timeoutMs?: number } = {}): Harness {
   const workers: FakeWorker[] = []
-  const runtime = createPineLikeRuntime({
-    // A short deadline keeps tests that leave a request pending from waiting for
-    // the production budget; the deadline case opts back into the real value.
-    deadlineMs,
+  const ready: PineScriptHandle[] = []
+  const compiled = compilePineScriptDeclarations([{ id: 'a', languageVersion: 6, source: '//@version=6\nplot(close)\n', visible: true }])
+  if (!compiled.ok || compiled.scripts[0] === undefined) throw new Error('fixture failed to compile')
+  const runtime = createPineScriptRuntime({
     createWorker: () => {
-      const worker = createFakeWorker()
+      const worker = new FakeWorker()
       workers.push(worker)
       return worker
-    }
+    },
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    onScriptReady: handle => { ready.push(handle) }
   })
-  return { runtime, workers, handles: runtime.apply(compile(declarations)) }
+  return { runtime, workers, ready, script: compiled.scripts[0] }
 }
 
+/** Applies the script, answers the probe and returns a chart-ready template. */
+function start (options: { timeoutMs?: number, titles?: string[] } = {}): Harness & { template: ReturnType<typeof createPineScriptTemplate>, handle: PineScriptHandle } {
+  const h = harness(options)
+  const [initial] = h.runtime.apply([h.script])
+  if (initial === undefined) throw new Error('apply returned no handle')
+  const probe = h.workers[0]?.last
+  if (probe === undefined) throw new Error('no probe was sent')
+  const titles = options.titles ?? ['avg']
+  h.workers[0]?.reply({ ...(resultOf(titles.map(() => new Array(2).fill(null)), titles) as object), id: probe.id })
+  const handle = h.ready[0]
+  if (handle === undefined) throw new Error('onScriptReady was not called')
+  return { ...h, handle, template: createPineScriptTemplate(handle.name, handle.shortName, handle.titles) }
+}
+
+const runtimes: PineScriptRuntime[] = []
 afterEach(() => {
-  vi.useRealTimers()
+  runtimes.splice(0).forEach(runtime => { runtime.dispose() })
 })
 
-describe('pine-like runtime: declaration surface', () => {
-  it('returns one handle per script without leaking the source or the AST', () => {
-    const { runtime, handles } = setup()
+describe('apply and probe', () => {
+  test('sends one probe per script with synthetic bars', () => {
+    const h = harness()
+    runtimes.push(h.runtime)
+    const handles = h.runtime.apply([h.script])
     expect(handles).toHaveLength(1)
-    const [handle] = handles
-    expect(Object.keys(handle).sort()).toEqual(['id', 'name', 'shortName', 'token', 'visible'])
-    expect(handle.name.startsWith('__pro_pine_like_v1_sma_')).toBe(true)
-    expect(handle.shortName).toBe('Pine: SMA close')
-    expect(handle.visible).toBe(true)
-    expect(runtime.getDeclarations()).toEqual([declaration()])
-    expect(runtime.getStatuses()).toEqual([{ id: 'sma', state: 'loading' }])
+    const request = h.workers[0]?.last
+    expect(request?.kind).toBe('run')
+    expect(request?.source).toBe(h.script.source)
+    expect(request?.bars).toHaveLength(2)
   })
 
-  it('rejects an invalid list without touching the active scripts', async () => {
-    const { runtime, handles } = setup()
-    const before = runtime.getDeclarations()
-    expect(runtime.compile([declaration({ id: 'bad id' })]).ok).toBe(false)
-    expect(runtime.getDeclarations()).toEqual(before)
-    expect(runtime.getStatuses()).toEqual([{ id: 'sma', state: 'loading' }])
-    // The still-active script keeps working: validation never half-applies.
-    await expect(calculate(handles[0], [1, 2, 3])).resolves.toEqual([{}, {}, {}])
-  })
-})
-
-describe('pine-like runtime: calculation', () => {
-  it('posts the protocol message and maps the answer to one point per bar', async () => {
-    const { workers, handles } = setup()
-    const [handle] = handles
-    const pending = calculate(handle, [10, 11, 12])
-    const worker = workers[0]
-    expect(worker.posted).toHaveLength(1)
-    const request = worker.posted[0]
-    expect(request.type).toBe('calc')
-    expect(request.id).toBe('sma')
-    expect(request.revision).toBe(handle.name.split('_').pop())
-    expect(request.generation).toBe(1)
-    expect(request.closes).toEqual([10, 11, 12])
-    expect(typeof request.program).toBe('object')
-
-    worker.respond({ type: 'result', id: 'sma', revision: request.revision, generation: 1, values: [null, 10.5, 11] })
-    await expect(pending).resolves.toEqual([{}, { value: 10.5 }, { value: 11 }])
+  test('discovers plot slots and reports the titles exactly once', () => {
+    const h = start({ titles: ['avg', 'slow'] })
+    runtimes.push(h.runtime)
+    expect(h.ready).toHaveLength(1)
+    expect(h.ready[0]?.titles).toEqual(['avg', 'slow'])
+    expect(h.handle.titles).toEqual(['avg', 'slow'])
+    expect(h.handle.name).toContain(h.script.revision)
   })
 
-  it('keeps exactly one request in flight and lets the newest queued request win', async () => {
-    const { workers, handles } = setup()
-    // The worker is created on the first calculation, not when the runtime does.
-    const first = calculate(handles[0], [1, 2, 3])
-    const worker = workers[0]
-    const second = calculate(handles[0], [1, 2, 4])
-    const third = calculate(handles[0], [1, 2, 5])
-    expect(worker.posted).toHaveLength(1)
-
-    // The middle request is superseded and settles empty right away.
-    await expect(second).resolves.toEqual([{}, {}, {}])
-    expect(worker.posted).toHaveLength(1)
-
-    worker.respond({ type: 'result', id: 'sma', revision: worker.posted[0].revision, generation: 1, values: [null, null, 2] })
-    await expect(first).resolves.toEqual([{}, {}, { value: 2 }])
-    expect(worker.posted).toHaveLength(2)
-    expect(worker.posted[1].closes).toEqual([1, 2, 5])
-    expect(worker.posted[1].generation).toBe(3)
-
-    worker.respond({ type: 'result', id: 'sma', revision: worker.posted[1].revision, generation: 3, values: [null, null, 5] })
-    await expect(third).resolves.toEqual([{}, {}, { value: 5 }])
-  })
-
-  it('ignores a late answer for an already settled generation', async () => {
-    const { workers, runtime, handles } = setup()
-    const pending = calculate(handles[0], [1, 2, 3])
-    const worker = workers[0]
-    const revision = worker.posted[0].revision
-    worker.respond({ type: 'result', id: 'sma', revision, generation: 1, values: [1, 2, 3] })
-    await expect(pending).resolves.toEqual([{ value: 1 }, { value: 2 }, { value: 3 }])
-    // A duplicate of the same answer must not change the status or resolve anything else.
-    worker.respond({ type: 'result', id: 'sma', revision, generation: 1, values: [9, 9, 9] })
-    expect(runtime.getStatuses()).toEqual([{ id: 'sma', state: 'ready' }])
-  })
-
-  it('turns an answer of the wrong length into an error and empty points', async () => {
-    const { workers, runtime, handles } = setup()
-    const pending = calculate(handles[0], [1, 2, 3])
-    const worker = workers[0]
-    worker.respond({ type: 'result', id: 'sma', revision: worker.posted[0].revision, generation: 1, values: [1] })
-    await expect(pending).resolves.toEqual([{}, {}, {}])
-    expect(runtime.getStatuses()[0]).toMatchObject({ state: 'error', code: 'E_PROTOCOL' })
-  })
-
-  it('reports a worker error, settles the request and recreates the worker on the next call', async () => {
-    const { workers, runtime, handles } = setup()
-    const pending = calculate(handles[0], [1, 2, 3])
-    workers[0].emitError()
-    await expect(pending).resolves.toEqual([{}, {}, {}])
-    expect(workers[0].terminated).toBe(1)
-    expect(runtime.getStatuses()[0]).toMatchObject({ state: 'error', code: 'E_WORKER' })
-
-    const retry = calculate(handles[0], [1, 2, 3])
-    expect(workers).toHaveLength(2)
-    workers[1].respond({ type: 'result', id: 'sma', revision: workers[1].posted[0].revision, generation: workers[1].posted[0].generation, values: [1, 2, 3] })
-    await expect(retry).resolves.toEqual([{ value: 1 }, { value: 2 }, { value: 3 }])
-    expect(runtime.getStatuses()).toEqual([{ id: 'sma', state: 'ready' }])
-  })
-
-  it('kills a stuck worker at the deadline and retries the newest queued request on a new one', async () => {
-    vi.useFakeTimers()
-    const { workers, runtime, handles } = setup([declaration()], PINE_LIKE_WORKER_DEADLINE_MS)
-    const stuck = calculate(handles[0], [1, 2, 3])
-    vi.advanceTimersByTime(PINE_LIKE_WORKER_DEADLINE_MS + 1)
-    await expect(stuck).resolves.toEqual([{}, {}, {}])
-    expect(workers[0].terminated).toBe(1)
-    expect(runtime.getStatuses()[0]).toMatchObject({ state: 'error', code: 'E_TIMEOUT' })
-    expect(workers).toHaveLength(2)
-
-    const retry = calculate(handles[0], [4, 5, 6])
-    const worker = workers[1]
-    expect(worker.posted).toHaveLength(1)
-    worker.respond({ type: 'result', id: 'sma', revision: worker.posted[0].revision, generation: worker.posted[0].generation, values: [4, 5, 6] })
-    await expect(retry).resolves.toEqual([{ value: 4 }, { value: 5 }, { value: 6 }])
-  })
-
-  it('marks every active script as timed out when their shared worker is terminated', async () => {
-    vi.useFakeTimers()
-    const { runtime, handles } = setup([declaration(), declaration({ id: 'ema', source: EMA })], PINE_LIKE_WORKER_DEADLINE_MS)
-    const sma = calculate(handles[0], [1, 2, 3])
-    const ema = calculate(handles[1], [1, 2, 3])
-
-    vi.advanceTimersByTime(PINE_LIKE_WORKER_DEADLINE_MS + 1)
-    await expect(sma).resolves.toEqual([{}, {}, {}])
-    await expect(ema).resolves.toEqual([{}, {}, {}])
-    expect(runtime.getStatuses()).toEqual([
-      { id: 'sma', state: 'error', code: 'E_TIMEOUT' },
-      { id: 'ema', state: 'error', code: 'E_TIMEOUT' }
+  test('a probe error is reported as an error status with its position', () => {
+    const h = harness()
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    const probe = h.workers[0]?.last
+    h.workers[0]?.reply({
+      kind: 'error',
+      id: probe?.id ?? '',
+      error: { code: 'E_UNKNOWN_IDENTIFIER', message: 'unknown a', line: 3, column: 5 }
+    })
+    expect(h.ready).toHaveLength(0)
+    expect(h.runtime.getStatuses()).toEqual([
+      { id: 'a', state: 'error', code: 'E_UNKNOWN_IDENTIFIER', message: 'unknown a', line: 3, column: 5 }
     ])
   })
 
-  it('settles every pending request on dispose and never posts afterwards', async () => {
-    const { workers, runtime, handles } = setup()
-    const pending = calculate(handles[0], [1, 2, 3])
-    const queued = calculate(handles[0], [1, 2, 4])
-    runtime.dispose()
-    await expect(pending).resolves.toEqual([{}, {}, {}])
-    await expect(queued).resolves.toEqual([{}, {}, {}])
-    expect(workers[0].terminated).toBe(1)
-    expect(runtime.getStatuses()).toEqual([])
-    await expect(calculate(handles[0], [1, 2, 3])).resolves.toEqual([{}, {}, {}])
-    expect(workers[0].posted).toHaveLength(1)
+  test('an environment without Worker reports E_WORKER_UNAVAILABLE', () => {
+    const runtime = createPineScriptRuntime({ createWorker: () => null })
+    runtimes.push(runtime)
+    const compiled = compilePineScriptDeclarations([{ id: 'a', languageVersion: 6, source: '//@version=6\nplot(close)\n', visible: true }])
+    if (!compiled.ok) throw new Error('fixture failed')
+    runtime.apply(compiled.scripts)
+    expect(runtime.getStatuses()[0]?.code).toBe('E_WORKER_UNAVAILABLE')
+  })
+})
+
+describe('calculate', () => {
+  test('maps values to one point per bar and leaves na out', async () => {
+    const h = start({ titles: ['avg', 'slow'] })
+    runtimes.push(h.runtime)
+    const data = bars(4)
+    const pending = h.template.calc(data, { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    expect(request?.bars).toHaveLength(4)
+    h.workers[0]?.reply({
+      ...(resultOf([[null, 101, 102, null], [null, null, 5, 6]], ['avg', 'slow']) as object),
+      id: request?.id ?? ''
+    })
+    const points = await pending
+    expect(points).toHaveLength(4)
+    expect(points[0]).toEqual({})
+    expect(points[1]).toEqual({ plot0: 101 })
+    expect(points[2]).toEqual({ plot0: 102, plot1: 5 })
+    expect(points[3]).toEqual({ plot1: 6 })
   })
 
-  it('refuses a chart with more bars than the budget instead of computing a slice', async () => {
-    const { workers, runtime, handles } = setup()
-    const oversized = new Array(MAX_PINE_LIKE_BARS + 1).fill(1)
-    const points = await calculate(handles[0], oversized)
-    expect(points).toHaveLength(MAX_PINE_LIKE_BARS + 1)
-    expect(points.every(point => point.value === undefined)).toBe(true)
-    expect(workers).toHaveLength(0)
-    expect(runtime.getStatuses()[0]).toMatchObject({ state: 'error', code: 'E_LIMIT' })
+  test('an unchanged bar list is served from the cache', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const data = bars(3)
+    const first = h.template.calc(data, { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]]) as object), id: h.workers[0].last.id })
+    const points = await first
+    const sent = h.workers[0]?.posted.length ?? 0
+    const again = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    expect(Array.isArray(again)).toBe(true)
+    expect(await again).toEqual(points)
+    expect(h.workers[0]?.posted.length).toBe(sent)
   })
 
-  it('reports an unavailable worker instead of computing on the main thread', async () => {
-    const runtime = createPineLikeRuntime({ createWorker: () => null })
-    const [handle] = runtime.apply(compile([declaration()]))
-    await expect(calculate(handle, [1, 2, 3])).resolves.toEqual([{}, {}, {}])
-    expect(runtime.getStatuses()[0]).toMatchObject({ state: 'error', code: 'E_UNAVAILABLE' })
+  test('a changed last bar triggers a new request', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const first = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]]) as object), id: h.workers[0].last.id })
+    await first
+    const sent = h.workers[0]?.posted.length ?? 0
+    const moved = bars(3)
+    moved[2] = { ...moved[2]!, close: 999 } as KLineData
+    const next = h.template.calc(moved, { extendData: h.handle.token } as never)
+    expect(h.workers[0]?.posted.length).toBe(sent + 1)
+    h.workers[0]?.reply({ ...(resultOf([[1, 2, 999]]) as object), id: h.workers[0].last.id })
+    expect((await next)[2]).toEqual({ plot0: 999 })
   })
 
-  it('drops the token of a replaced script so its old indicator cannot compute', async () => {
-    const { runtime, workers, handles } = setup()
-    const stale = handles[0]
-    const replacement = runtime.apply(compile([declaration({ source: EMA })]))
-    expect(replacement[0].token).not.toBe(stale.token)
-    await expect(calculate(stale, [1, 2, 3])).resolves.toEqual([{}, {}, {}])
-    expect(workers).toHaveLength(0)
+  test('a plot with the wrong length is a protocol error, not a partial line', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(4), { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({
+      kind: 'result',
+      id: request?.id ?? '',
+      result: { ok: true, barCount: 4, metadata: { title: 'x' }, plots: [{ title: 'avg', values: [1, 2] }] }
+    })
+    expect((await pending).every(point => Object.keys(point).length === 0)).toBe(true)
+    expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
   })
 
-  it('keeps the public status free of worker, promise and AST details', async () => {
-    const { workers, runtime, handles } = setup()
-    const pending = calculate(handles[0], [1, 2, 3])
-    workers[0].respond({ type: 'error', id: 'sma', revision: workers[0].posted[0].revision, generation: 1, error: { code: 'E_RUNTIME', line: 3, column: 5 } })
-    await pending
-    const [status] = runtime.getStatuses()
-    expect(Object.keys(status).sort()).toEqual(['code', 'column', 'id', 'line', 'state'])
-    expect(JSON.parse(JSON.stringify(status))).toEqual(status)
+  test('more bars than the budget is refused without a request', () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const sent = h.workers[0]?.posted.length ?? 0
+    const points = h.template.calc(bars(MAX_PINE_SCRIPT_BARS + 1), { extendData: h.handle.token } as never)
+    expect(Array.isArray(points)).toBe(true)
+    expect((points as unknown[]).length).toBe(MAX_PINE_SCRIPT_BARS + 1)
+    expect(h.workers[0]?.posted.length).toBe(sent)
+    expect(h.runtime.getStatuses()[0]?.code).toBe('E_RESOURCE_LIMIT')
+  })
+
+  test('a late answer for a replaced request is ignored', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const first = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    const stale = h.workers[0]?.last
+    // A second, different bar list settles first.
+    const second = h.template.calc(bars(4), { extendData: h.handle.token } as never)
+    const fresh = h.workers[0]?.last
+    h.workers[0]?.reply({ ...(resultOf([[7, 7, 7, 7]]) as object), id: fresh?.id ?? '' })
+    await second
+    // The stale answer arrives afterwards and must not resurrect anything.
+    h.workers[0]?.reply({ ...(resultOf([[1, 1, 1]]) as object), id: stale?.id ?? '' })
+    const firstPoints = await first
+    expect(firstPoints.every(point => Object.keys(point).length === 0)).toBe(true)
+  })
+})
+
+describe('lifecycle', () => {
+  test('a timeout reports E_EXECUTION_TIMEOUT and empties the line', async () => {
+    const h = start({ timeoutMs: 20 })
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    const points = await pending
+    expect(points.every(point => Object.keys(point).length === 0)).toBe(true)
+    expect(h.runtime.getStatuses()[0]?.code).toBe('E_EXECUTION_TIMEOUT')
+    // The stuck worker is replaced rather than reused.
+    expect(h.workers[0]?.terminations).toBe(1)
+  })
+
+  test('a worker error settles the request and empties the line', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    h.workers[0]?.fail()
+    expect((await pending).every(point => Object.keys(point).length === 0)).toBe(true)
+    expect(h.runtime.getStatuses()[0]?.code).toBe('E_WORKER_UNAVAILABLE')
+  })
+
+  test('dispose terminates every worker and makes calculation empty', async () => {
+    const h = start()
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    h.runtime.dispose()
+    expect((await pending).every(point => Object.keys(point).length === 0)).toBe(true)
+    expect(h.workers.every(worker => worker.terminations >= 1)).toBe(true)
+    const after = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    expect(Array.isArray(after)).toBe(true)
+  })
+
+  test('applying a new list releases the previous workers', () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    h.runtime.apply([])
+    expect(h.workers[0]?.terminations).toBe(1)
+    expect(h.runtime.getDeclarations()).toEqual([])
+  })
+
+  test('a template with an unknown token degrades to empty points', () => {
+    const template = createPineScriptTemplate('nobody', 'nobody', ['avg'])
+    const points = template.calc?.(bars(2), { extendData: 'missing' } as never) as unknown[]
+    expect(points).toHaveLength(2)
+    expect(points.every(point => Object.keys(point as object).length === 0)).toBe(true)
   })
 })

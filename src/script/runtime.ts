@@ -1,106 +1,133 @@
 /**
- * v1.8.3 Pine-like scripts, version 1: per-chart runtime.
+ * P6: per-chart Pine v6 runtime.
  *
- * One `ChartPro` instance owns one runtime and (lazily) one module worker. The
- * runtime is the only place that knows about requests, generations, deadlines
- * and the worker lifecycle; the chart sees nothing but a `calc` callback that
- * returns a Promise of one point per bar.
+ * One `ChartPro` instance owns one runtime, which owns at most one long-lived
+ * worker per script. The chart sees nothing but a `calc` callback that resolves
+ * to one point per bar and figure.
+ *
+ * Why one worker per script instead of the library's `createWorkerRunner`:
+ * that runner spawns a worker per call, which is right for one-shot evaluation
+ * but wrong here — a chart recalculates on every bar tick, and spawning a module
+ * worker per tick would cost far more than the calculation. The protocol is
+ * still P5's (`kind: 'run'`), so the limits, narrowing and diagnostics stay in
+ * `pine-script-ts` instead of being copied.
  *
  * Invariants:
- *   - a script is either `loading`, `ready` or `error`, and the status object is
- *     plain JSON (id, state, optional code/line/column) — never a worker, a
- *     promise, an AST, a bar or a stack;
- *   - at most one request per script is in flight; a newer request replaces the
- *     one that is waiting, and the replaced promise still settles;
- *   - a response is applied only when its script revision and generation match
- *     the request that is currently in flight, so a late answer after a script
- *     replacement, a workspace import or a `destroy()` cannot paint old data;
- *   - a failed or timed-out calculation returns one empty point per bar, never a
- *     partial line, and never falls back to running the script on the main
- *     thread.
+ *   - a script is `loading`, `ready` or `error`, and the status object is plain
+ *     JSON (id, state, optional code/message/line/column) — never a worker, a
+ *     promise, a bar or a stack;
+ *   - a worker is created lazily and never shared between scripts, so a slow
+ *     script cannot push another one past its deadline;
+ *   - a response is applied only when its request id is still pending, so a late
+ *     answer after a source change, a workspace import or a `destroy()` cannot
+ *     paint old data;
+ *   - a failed, timed-out or unavailable calculation yields one empty point per
+ *     bar, never a partial line, and never a fallback to the main thread.
  */
 
 import { registerIndicator, type IndicatorTemplate as CoreIndicatorTemplate, type KLineData } from 'klinecharts'
 
+import type { WorkerPort } from 'pine-script-ts'
+
 import {
-  compilePineLikeDeclarations,
-  toPineLikeDeclaration,
-  type PineLikeCompiledScript,
-  type PineLikeDeclarationResult,
-  type PineLikeScriptDeclaration
+  compilePineScriptDeclarations,
+  toPineScriptDeclaration,
+  type PineScriptCompiled,
+  type PineScriptDeclaration,
+  type PineScriptDeclarationResult
 } from './declaration'
-import { MAX_PINE_LIKE_BARS, PINE_LIKE_WORKER_DEADLINE_MS } from './limits'
-import { PINE_LIKE_FIGURE_KEY, PINE_LIKE_LINE_COLORS, PINE_LIKE_NAME_PREFIX, type PineLikePoint } from './pine-like'
-import type { PineLikeWorkerResponse } from './worker'
+import {
+  MAX_PINE_SCRIPT_BARS,
+  PINE_SCRIPT_LABEL_PREFIX,
+  PINE_SCRIPT_TIMEOUT_MS,
+  plotColor,
+  plotFigureKey
+} from './limits'
+import {
+  toPineScriptBars,
+  type PineScriptBar,
+  type PineScriptDiagnostic,
+  type PineScriptWorkerResponse
+} from './protocol'
+
+/** One point of a script line: one finite value per non-`na` figure. */
+export type PineScriptPoint = Record<string, number>
 
 /**
  * Public, serializable state of one script. `loading` means "no result yet for
  * this revision"; a recalculation of an already `ready` script keeps it `ready`.
  */
-export interface PineLikeScriptStatus {
+export interface PineScriptStatus {
   id: string
   state: 'ready' | 'loading' | 'error'
   code?: string
+  message?: string
   line?: number
   column?: number
 }
 
-/** What the chart needs to create one indicator for a compiled script. */
-export interface PineLikeScriptHandle {
+/** What the chart needs to create one indicator for a script. */
+export interface PineScriptHandle {
   id: string
-  /** Core registration key (prefix + version + id + fingerprint). */
+  /** Core registration key: prefix + version + id + fingerprint. */
   name: string
   /** Display name shown in the legend. */
   shortName: string
   /** Opaque per-chart token carried in `indicator.extendData`. */
   token: string
   visible: boolean
+  /** One title per plot slot, in source order. Empty until the first run. */
+  titles: string[]
 }
 
-/** The minimal worker surface the runtime needs; tests inject a fake. */
-export interface PineLikeWorkerPort {
-  postMessage: (message: unknown) => void
-  addEventListener: (type: 'message' | 'error', listener: (event: unknown) => void) => void
-  removeEventListener: (type: 'message' | 'error', listener: (event: unknown) => void) => void
-  terminate: () => void
-}
-
-export interface PineLikeRuntimeOptions {
+export interface PineScriptRuntimeOptions {
   /** Returns a fresh worker, or `null` when this environment has no worker. */
-  createWorker: () => PineLikeWorkerPort | null
-  deadlineMs?: number
+  createWorker: () => WorkerPort | null
+  /** May tighten the fixed budget, never relax it. */
+  timeoutMs?: number
+  /**
+   * Called once per successful revision, after its plot slots are known, with
+   * the handle the chart must turn into an indicator. The runtime cannot create
+   * indicators itself: it does not own the chart and must not reach into Core.
+   */
+  onScriptReady?: (handle: PineScriptHandle) => void
 }
 
-export interface PineLikeRuntime {
-  /** Pure validation of a complete declaration list. Never mutates the chart. */
-  compile: (value: unknown) => PineLikeDeclarationResult
+export interface PineScriptRuntime {
+  /** Pure structural validation of a complete declaration list. */
+  compile: (value: unknown) => PineScriptDeclarationResult
   /** Atomically replaces the active scripts; returns one handle per script. */
-  apply: (scripts: PineLikeCompiledScript[]) => PineLikeScriptHandle[]
-  getDeclarations: () => PineLikeScriptDeclaration[]
-  getStatuses: () => PineLikeScriptStatus[]
+  apply: (scripts: PineScriptCompiled[]) => PineScriptHandle[]
+  getDeclarations: () => PineScriptDeclaration[]
+  getStatuses: () => PineScriptStatus[]
   dispose: () => void
 }
 
-interface ActiveRequest {
-  generation: number
-  closes: Array<number | null>
-  resolve: (points: PineLikePoint[]) => void
+interface PendingRequest {
+  /** Request id sent to the worker; the only key a response is matched by. */
+  id: string
+  /** A probe discovers plot slots; a calc serves the chart. */
+  kind: 'probe' | 'calc'
+  barCount: number
+  /** Identity of the bar list, so a repeated `calc` can join this request. */
+  barKey: string
+  resolve: (points: PineScriptPoint[]) => void
   timer: ReturnType<typeof setTimeout> | null
 }
 
-interface QueuedRequest {
-  generation: number
-  closes: Array<number | null>
-  resolve: (points: PineLikePoint[]) => void
-}
-
 interface ScriptEntry {
-  script: PineLikeCompiledScript
-  handle: PineLikeScriptHandle
-  status: PineLikeScriptStatus
+  script: PineScriptCompiled
+  handle: PineScriptHandle
+  status: PineScriptStatus
+  worker: WorkerPort | null
+  workerUnavailable: boolean
+  pending: PendingRequest[]
+  /** Title of every plot slot, once known. `null` until the first successful run. */
+  titles: string[] | null
+  /** Cached values, one array per plot slot, plus the bar key they belong to. */
+  values: Array<Array<number | null>> | null
+  cacheKey: string | null
   generation: number
-  active: ActiveRequest | null
-  queued: QueuedRequest | null
 }
 
 /**
@@ -110,43 +137,74 @@ interface ScriptEntry {
  * closure. The template stays stateless and looks up the owning runtime through
  * the token that the chart put into `indicator.extendData`.
  */
-const targets = new Map<string, { runtime: PineLikeRuntimeImpl, entry: ScriptEntry }>()
+const targets = new Map<string, { runtime: PineScriptRuntimeImpl, entry: ScriptEntry }>()
 
 let runtimeSequence = 0
 
-function emptyPoints (length: number): PineLikePoint[] {
-  const points: PineLikePoint[] = new Array(length)
+/** Two synthetic bars: enough for any approved built-in to produce a value. */
+const PROBE_BARS: readonly PineScriptBar[] = Object.freeze([
+  { timestamp: 0, open: 1, high: 1, low: 1, close: 1, volume: 1 },
+  { timestamp: 1, open: 1, high: 1, low: 1, close: 1, volume: 1 }
+])
+
+function emptyPoints (length: number): PineScriptPoint[] {
+  const points: PineScriptPoint[] = new Array(length)
   for (let index = 0; index < length; index++) points[index] = {}
   return points
 }
 
-function readCloses (dataList: KLineData[]): Array<number | null> {
-  const closes: Array<number | null> = new Array(dataList.length)
-  for (let index = 0; index < dataList.length; index++) {
-    const close = dataList[index]?.close
-    closes[index] = typeof close === 'number' && Number.isFinite(close) ? close : null
+/** Values per plot → Core points, one per bar, only finite values kept. */
+function toPoints (values: Array<Array<number | null>>, barCount: number): PineScriptPoint[] {
+  const points = emptyPoints(barCount)
+  for (let slot = 0; slot < values.length; slot++) {
+    const series = values[slot]
+    if (series === undefined) continue
+    const key = plotFigureKey(slot)
+    const length = Math.min(barCount, series.length)
+    for (let index = 0; index < length; index++) {
+      const value = series[index]
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        points[index]![key] = value
+      }
+    }
   }
-  return closes
+  return points
+}
+
+/** Identity of one bar list, used to avoid recomputing an unchanged chart. */
+function barKeyOf (bars: readonly PineScriptBar[]): string {
+  const first = bars[0]
+  const last = bars[bars.length - 1]
+  return `${bars.length}|${first?.timestamp ?? 0}|${last?.timestamp ?? 0}|${last?.close ?? 'na'}`
+}
+
+function readDiagnostic (value: unknown): PineScriptDiagnostic {
+  const record = (typeof value === 'object' && value !== null ? value : {}) as Partial<PineScriptDiagnostic>
+  return {
+    code: typeof record.code === 'string' ? record.code : 'E_RUNTIME',
+    message: typeof record.message === 'string' ? record.message : 'The script failed.',
+    line: typeof record.line === 'number' ? record.line : 1,
+    column: typeof record.column === 'number' ? record.column : 1
+  }
 }
 
 /**
  * Builds the Core template for one script.
  *
- * `calc` never computes anything itself: it resolves the owning runtime through
- * `indicator.extendData` and returns that runtime's Promise. A missing token
- * (a script indicator created by an older build, or a hand-built indicator)
- * degrades to empty points instead of throwing inside Core's draw loop.
+ * Figures are declared from the plot titles the runtime discovered, so a script
+ * with two `plot` calls draws two lines on one indicator instead of two
+ * indicators — one execution, one legend row, one worker.
  */
-export function createPineLikeScriptTemplate (name: string, shortName: string, color: string): CoreIndicatorTemplate<PineLikePoint, number, unknown> {
+export function createPineScriptTemplate (name: string, shortName: string, titles: readonly string[]): CoreIndicatorTemplate<PineScriptPoint, unknown, unknown> {
   return {
     name,
     shortName,
     series: 'price',
     precision: 2,
     shouldOhlc: false,
-    figures: [{ key: PINE_LIKE_FIGURE_KEY, title: `${PINE_LIKE_NAME_PREFIX}: `, type: 'line' }],
+    figures: titles.map((title, index) => ({ key: plotFigureKey(index), title, type: 'line' })),
     styles: {
-      lines: [{ color, size: 1, style: 'solid', smooth: false }]
+      lines: titles.map((_, index) => ({ color: plotColor(index), size: 1, style: 'solid', smooth: false }))
     },
     calc: (dataList: KLineData[], indicator) => {
       const bars: KLineData[] = Array.isArray(dataList) ? dataList : []
@@ -159,290 +217,336 @@ export function createPineLikeScriptTemplate (name: string, shortName: string, c
   }
 }
 
-class PineLikeRuntimeImpl implements PineLikeRuntime {
+class PineScriptRuntimeImpl implements PineScriptRuntime {
   private readonly _id = ++runtimeSequence
-  private readonly _createWorker: () => PineLikeWorkerPort | null
-  private readonly _deadlineMs: number
-  private readonly _onMessage = (event: unknown): void => { this.handleMessage(event) }
-  private readonly _onError = (): void => { this.failActive('E_WORKER') }
-  private _worker: PineLikeWorkerPort | null = null
-  private _workerUnavailable = false
+  private readonly _createWorker: () => WorkerPort | null
+  private readonly _timeoutMs: number
+  private readonly _onScriptReady: ((handle: PineScriptHandle) => void) | null
   private _entries: ScriptEntry[] = []
   private _disposed = false
 
-  constructor (options: PineLikeRuntimeOptions) {
+  constructor (options: PineScriptRuntimeOptions) {
     this._createWorker = options.createWorker
-    this._deadlineMs = options.deadlineMs ?? PINE_LIKE_WORKER_DEADLINE_MS
+    this._onScriptReady = options.onScriptReady ?? null
+    const requested = options.timeoutMs
+    // The budget can only be tightened: a host must not be able to turn a
+    // bounded calculation into an unbounded one.
+    this._timeoutMs = typeof requested === 'number' && Number.isFinite(requested) && requested > 0
+      ? Math.min(requested, PINE_SCRIPT_TIMEOUT_MS)
+      : PINE_SCRIPT_TIMEOUT_MS
   }
 
-  compile (value: unknown): PineLikeDeclarationResult {
-    return compilePineLikeDeclarations(value)
+  compile (value: unknown): PineScriptDeclarationResult {
+    return compilePineScriptDeclarations(value)
   }
 
-  apply (scripts: PineLikeCompiledScript[]): PineLikeScriptHandle[] {
-    // Anything still in flight belongs to the previous declaration set: settle
-    // it before the tokens it points at disappear.
-    this.settleAll()
-    this._entries.forEach(entry => { targets.delete(entry.handle.token) })
+  apply (scripts: PineScriptCompiled[]): PineScriptHandle[] {
+    this.releaseAll()
     this._entries = scripts.map(script => {
       const token = `${this._id}:${script.id}:${script.revision}`
-      const handle: PineLikeScriptHandle = {
+      const handle: PineScriptHandle = {
         id: script.id,
         name: script.name,
-        shortName: `${PINE_LIKE_NAME_PREFIX}${script.title}`,
+        shortName: `${PINE_SCRIPT_LABEL_PREFIX}${script.id}`,
         token,
-        visible: script.visible
+        visible: script.visible,
+        titles: []
       }
       const entry: ScriptEntry = {
         script,
         handle,
         status: { id: script.id, state: 'loading' },
-        generation: 0,
-        active: null,
-        queued: null
+        worker: null,
+        workerUnavailable: false,
+        pending: [],
+        titles: null,
+        values: null,
+        cacheKey: null,
+        generation: 0
       }
-      // Registering the same name twice is idempotent: the template is
-      // stateless and the name already carries id, version and fingerprint.
-      registerIndicator(createPineLikeScriptTemplate(script.name, handle.shortName, PINE_LIKE_LINE_COLORS[script.fn]) as CoreIndicatorTemplate<unknown, unknown, unknown>)
       targets.set(token, { runtime: this, entry })
       return entry
     })
-    return this._entries.map(entry => ({ ...entry.handle }))
+    // Plot slots are a property of the source, not of the chart data, so they
+    // are discovered once per revision with synthetic bars. The chart is told
+    // through `onScriptReady` when the slots — and therefore the figures — exist.
+    this._entries.forEach(entry => { this.request(entry, PROBE_BARS, 'probe') })
+    return this._entries.map(entry => ({ ...entry.handle, titles: [...entry.handle.titles] }))
   }
 
-  getDeclarations (): PineLikeScriptDeclaration[] {
-    return this._entries.map(entry => toPineLikeDeclaration(entry.script))
+  getDeclarations (): PineScriptDeclaration[] {
+    return this._entries.map(entry => toPineScriptDeclaration(entry.script))
   }
 
-  getStatuses (): PineLikeScriptStatus[] {
+  getStatuses (): PineScriptStatus[] {
     return this._entries.map(entry => ({ ...entry.status }))
-  }
-
-  calculate (entry: ScriptEntry, dataList: KLineData[]): Promise<PineLikePoint[]> {
-    const length = dataList.length
-    if (this._disposed || !this._entries.includes(entry)) {
-      return Promise.resolve(emptyPoints(length))
-    }
-    if (length > MAX_PINE_LIKE_BARS) {
-      // A chart with more bars than the budget is refused as a whole: the line
-      // goes empty and the status says why, instead of computing a partial one.
-      this.setError(entry, 'E_LIMIT')
-      return Promise.resolve(emptyPoints(length))
-    }
-    const closes = readCloses(dataList)
-    return new Promise<PineLikePoint[]>(resolve => {
-      const request: QueuedRequest = { generation: ++entry.generation, closes, resolve }
-      if (entry.active !== null) {
-        // Keep exactly one request in flight; the newest waiting request wins
-        // and the superseded promise settles with empty points right away.
-        const superseded = entry.queued
-        entry.queued = request
-        superseded?.resolve(emptyPoints(superseded.closes.length))
-        return
-      }
-      this.send(entry, request)
-    })
   }
 
   dispose (): void {
     if (this._disposed) return
     this._disposed = true
-    this.settleAll()
-    this._entries.forEach(entry => { targets.delete(entry.handle.token) })
+    this.releaseAll()
     this._entries = []
-    this.releaseWorker()
   }
 
-  private send (entry: ScriptEntry, request: QueuedRequest): void {
-    const worker = this.ensureWorker()
+  /**
+   * Resolves one script's points for the chart's current bars.
+   *
+   * Returns a cached result when the bars are unchanged, joins the in-flight
+   * request when the bars match it, and otherwise sends a new one.
+   */
+  calculate (entry: ScriptEntry, dataList: KLineData[]): PineScriptPoint[] | Promise<PineScriptPoint[]> {
+    const length = dataList.length
+    if (this._disposed || !this._entries.includes(entry)) {
+      return emptyPoints(length)
+    }
+    if (length > MAX_PINE_SCRIPT_BARS) {
+      // A chart with more bars than the budget is refused as a whole: the line
+      // goes empty and the status says why, instead of computing a partial one.
+      this.setError(entry, {
+        code: 'E_RESOURCE_LIMIT',
+        message: `At most ${MAX_PINE_SCRIPT_BARS} bars can be calculated.`,
+        line: 1,
+        column: 1
+      })
+      return emptyPoints(length)
+    }
+    if (length === 0) {
+      return emptyPoints(0)
+    }
+    const bars = toPineScriptBars(dataList)
+    const barKey = barKeyOf(bars)
+    if (entry.cacheKey === barKey && entry.values !== null) {
+      return toPoints(entry.values, length)
+    }
+    const joined = entry.pending.find(request => request.kind === 'calc' && request.barKey === barKey)
+    if (joined !== undefined) {
+      return new Promise<PineScriptPoint[]>(resolve => {
+        // Every caller of the same bar list gets its own settled promise, so a
+        // second `calc` from Core cannot steal or lose the first one's result.
+        const original = joined.resolve
+        joined.resolve = points => {
+          original(points)
+          resolve(points)
+        }
+      })
+    }
+    return new Promise<PineScriptPoint[]>(resolve => {
+      this.request(entry, bars, 'calc', resolve, barKey)
+    })
+  }
+
+  private request (
+    entry: ScriptEntry,
+    bars: readonly PineScriptBar[],
+    kind: 'probe' | 'calc',
+    resolve: (points: PineScriptPoint[]) => void = () => {},
+    barKey: string = barKeyOf(bars)
+  ): void {
+    const worker = this.ensureWorker(entry)
     if (worker === null) {
-      this.setError(entry, 'E_UNAVAILABLE')
-      request.resolve(emptyPoints(request.closes.length))
+      this.setError(entry, { code: 'E_WORKER_UNAVAILABLE', message: 'This environment cannot create a worker.', line: 1, column: 1 })
+      resolve(emptyPoints(bars.length))
       return
     }
-    const active: ActiveRequest = { ...request, timer: null }
-    entry.active = active
-    active.timer = setTimeout(() => { this.handleDeadline(entry) }, this._deadlineMs)
-    try {
-      worker.postMessage({
-        type: 'calc',
-        id: entry.script.id,
-        revision: entry.script.revision,
-        generation: active.generation,
-        program: entry.script.program,
-        closes: active.closes
+    // A newer calculation supersedes any calc still in flight for this script:
+    // keeping both would queue two runs on one worker and could paint a stale
+    // line when the older answer happened to arrive last.
+    if (kind === 'calc') {
+      entry.pending.filter(request => request.kind === 'calc').forEach(request => {
+        this.settle(entry, request)
+        request.resolve(emptyPoints(request.barCount))
       })
+    }
+    const id = `${entry.handle.token}:${kind}:${++entry.generation}`
+    const pending: PendingRequest = { id, kind, barCount: bars.length, barKey, resolve, timer: null }
+    pending.timer = setTimeout(() => { this.handleDeadline(entry) }, this._timeoutMs)
+    entry.pending.push(pending)
+    try {
+      worker.postMessage({ kind: 'run', id, source: entry.script.source, bars })
     } catch {
-      // A worker that refuses the message is treated like a worker error: settle
-      // this request and let the newest queued one try on a fresh worker.
-      this.clearActive(entry)
-      this.setError(entry, 'E_WORKER')
-      active.resolve(emptyPoints(active.closes.length))
-      this.flush(entry)
+      this.settle(entry, pending)
+      this.setError(entry, { code: 'E_WORKER_UNAVAILABLE', message: 'The worker refused the request.', line: 1, column: 1 })
+      resolve(emptyPoints(bars.length))
     }
   }
 
-  private ensureWorker (): PineLikeWorkerPort | null {
+  private ensureWorker (entry: ScriptEntry): WorkerPort | null {
     if (this._disposed) return null
-    if (this._worker !== null) return this._worker
-    if (this._workerUnavailable) return null
-    let worker: PineLikeWorkerPort | null = null
+    if (entry.worker !== null) return entry.worker
+    if (entry.workerUnavailable) return null
+    let worker: WorkerPort | null = null
     try {
       worker = this._createWorker()
     } catch {
       worker = null
     }
     if (worker === null) {
-      this._workerUnavailable = true
+      entry.workerUnavailable = true
       return null
     }
-    worker.addEventListener('message', this._onMessage)
-    worker.addEventListener('error', this._onError)
-    this._worker = worker
+    // One listener per worker, installed at creation: the entry it belongs to
+    // never changes, so no listener bookkeeping is needed on release.
+    worker.addEventListener('message', (event: unknown) => { this.handleMessage(entry, event) })
+    worker.addEventListener('error', () => { this.handleWorkerError(entry) })
+    entry.worker = worker
     return worker
   }
 
-  private releaseWorker (): void {
-    if (this._worker === null) return
-    this._worker.removeEventListener('message', this._onMessage)
-    this._worker.removeEventListener('error', this._onError)
+  private releaseWorker (entry: ScriptEntry): void {
+    if (entry.worker === null) return
     try {
-      this._worker.terminate()
+      entry.worker.terminate()
     } catch {
       // A worker that is already gone needs no further handling.
     }
-    this._worker = null
+    entry.worker = null
   }
 
-  private handleMessage (event: unknown): void {
+  private handleMessage (entry: ScriptEntry, event: unknown): void {
+    if (this._disposed) return
     const data = (event as { data?: unknown } | null)?.data
     if (typeof data !== 'object' || data === null) return
-    const response = data as Partial<PineLikeWorkerResponse>
-    if (response.type === 'invalid') {
-      // The worker could not even read the envelope, so nothing can be matched.
-      this.failActive('E_PROTOCOL')
+    const response = data as Partial<PineScriptWorkerResponse>
+    if (typeof response.id !== 'string') return
+    const pending = entry.pending.find(request => request.id === response.id)
+    if (pending === undefined) {
+      // Late answer for a request that was already settled, timed out or replaced.
       return
     }
-    if ((response.type !== 'result' && response.type !== 'error') || typeof response.id !== 'string' || typeof response.revision !== 'string') return
-    const entry = this._entries.find(item => item.script.id === response.id && item.script.revision === response.revision)
-    const active = entry?.active ?? null
-    if (entry === undefined || active === null || active.generation !== response.generation) {
-      // Late answer for a request that was already settled or replaced.
+    this.settle(entry, pending)
+    if (response.kind === 'error') {
+      this.setError(entry, readDiagnostic((response as { error?: unknown }).error))
+      pending.resolve(emptyPoints(pending.barCount))
       return
     }
-    if (response.type === 'error') {
-      const error = (response as { error?: { code?: unknown, line?: unknown, column?: unknown } }).error
-      this.clearActive(entry)
-      this.setError(entry, typeof error?.code === 'string' ? error.code : 'E_RUNTIME', typeof error?.line === 'number' ? error.line : 1, typeof error?.column === 'number' ? error.column : 1)
-      active.resolve(emptyPoints(active.closes.length))
-      this.flush(entry)
+    if (response.kind !== 'result') return
+    const result = (response as { result?: unknown }).result
+    const success = (typeof result === 'object' && result !== null ? result : {}) as { ok?: unknown, plots?: unknown }
+    if (success.ok !== true || !Array.isArray(success.plots)) {
+      this.setError(entry, { code: 'E_PROTOCOL', message: 'The worker returned a malformed result.', line: 1, column: 1 })
+      pending.resolve(emptyPoints(pending.barCount))
       return
     }
-    const values = (response as { values?: unknown }).values
-    if (!Array.isArray(values) || values.length !== active.closes.length) {
-      this.clearActive(entry)
-      this.setError(entry, 'E_PROTOCOL')
-      active.resolve(emptyPoints(active.closes.length))
-      this.flush(entry)
+    const values: Array<Array<number | null>> = []
+    const titles: string[] = []
+    const plots = success.plots as Array<{ title?: unknown, values?: unknown }>
+    for (let slot = 0; slot < plots.length; slot++) {
+      const plot = plots[slot]
+      const raw = plot?.values
+      if (!Array.isArray(raw) || raw.length !== pending.barCount) {
+        this.setError(entry, { code: 'E_PROTOCOL', message: 'The worker returned a plot with the wrong length.', line: 1, column: 1 })
+        pending.resolve(emptyPoints(pending.barCount))
+        return
+      }
+      const series: Array<number | null> = new Array(raw.length)
+      for (let index = 0; index < raw.length; index++) {
+        const value = raw[index]
+        series[index] = typeof value === 'number' && Number.isFinite(value) ? value : null
+      }
+      values.push(series)
+      titles.push(typeof plot?.title === 'string' ? plot.title : `plot ${slot + 1}`)
+    }
+    if (pending.kind === 'probe') {
+      // The probe only exists to discover the slots; its values are synthetic
+      // and must never reach the cache the chart reads.
+      if (entry.titles === null && titles.length > 0) {
+        entry.titles = titles
+        entry.handle.titles = [...titles]
+        this.registerTemplate(entry)
+        this._onScriptReady?.({ ...entry.handle, titles: [...titles] })
+      }
       return
     }
-    const points: PineLikePoint[] = new Array(values.length)
-    for (let index = 0; index < values.length; index++) {
-      const value = values[index]
-      points[index] = typeof value === 'number' && Number.isFinite(value) ? { value } : {}
-    }
-    this.clearActive(entry)
     entry.status = { id: entry.script.id, state: 'ready' }
-    active.resolve(points)
-    this.flush(entry)
+    entry.values = values
+    entry.cacheKey = pending.barKey
+    if (entry.titles === null) {
+      // A calc can win the race against the probe (a chart may ask for data
+      // before the synthetic run answered); it discovers the slots just as well.
+      entry.titles = titles
+      entry.handle.titles = [...titles]
+      this.registerTemplate(entry)
+      this._onScriptReady?.({ ...entry.handle, titles: [...titles] })
+    }
+    pending.resolve(toPoints(values, pending.barCount))
+  }
+
+  private handleWorkerError (entry: ScriptEntry): void {
+    if (this._disposed) return
+    this.releaseWorker(entry)
+    this.failAll(entry, { code: 'E_WORKER_UNAVAILABLE', message: 'The worker stopped unexpectedly.', line: 1, column: 1 })
   }
 
   private handleDeadline (entry: ScriptEntry): void {
-    if (entry.active === null) return
-    // A stuck worker is replaced instead of being waited for: every request on
-    // it is settled now, and the newest queued request is retried on a fresh
-    // worker instead of being dropped with it.
-    this.releaseWorker()
-    // The worker is shared by this chart. Terminating it also cancels requests
-    // for other scripts, so none may remain falsely reported as `loading`.
-    this._entries.forEach(current => {
-      if (current.active !== null) this.setError(current, 'E_TIMEOUT')
+    if (entry.pending.length === 0) return
+    // A stuck worker is replaced instead of being waited for; the next `calc`
+    // creates a fresh one and retries with the chart's current bars.
+    this.releaseWorker(entry)
+    this.failAll(entry, { code: 'E_EXECUTION_TIMEOUT', message: `The script did not finish within ${this._timeoutMs} ms.`, line: 1, column: 1 })
+  }
+
+  private failAll (entry: ScriptEntry, diagnostic: PineScriptDiagnostic): void {
+    const pending = [...entry.pending]
+    entry.pending = []
+    pending.forEach(request => {
+      if (request.timer !== null) clearTimeout(request.timer)
     })
-    this.settleActive()
-    this.ensureWorker()
-    this.flushAll()
+    this.setError(entry, diagnostic)
+    pending.forEach(request => { request.resolve(emptyPoints(request.barCount)) })
   }
 
-  private failActive (code: string): void {
-    if (this._disposed || this._worker === null) return
-    this.releaseWorker()
-    this._entries.forEach(entry => {
-      if (entry.active !== null) {
-        this.setError(entry, code)
-      }
-    })
-    this.settleActive()
-    this.flushAll()
+  /** Removes one request from the pending list and clears its timer. */
+  private settle (entry: ScriptEntry, request: PendingRequest): void {
+    if (request.timer !== null) clearTimeout(request.timer)
+    const index = entry.pending.indexOf(request)
+    if (index >= 0) entry.pending.splice(index, 1)
   }
 
-  private clearActive (entry: ScriptEntry): void {
-    if (entry.active !== null && entry.active.timer !== null) {
-      clearTimeout(entry.active.timer)
-    }
-    entry.active = null
+  private registerTemplate (entry: ScriptEntry): void {
+    const titles = entry.titles ?? []
+    if (titles.length === 0) return
+    // Registering the same name twice is idempotent: the template is stateless
+    // and the name already carries id, version and fingerprint.
+    registerIndicator(createPineScriptTemplate(entry.script.name, entry.handle.shortName, titles) as CoreIndicatorTemplate<unknown, unknown, unknown>)
   }
 
-  private flush (entry: ScriptEntry): void {
-    const queued = entry.queued
-    entry.queued = null
-    if (queued === null) return
-    if (this._disposed) {
-      queued.resolve(emptyPoints(queued.closes.length))
-      return
-    }
-    this.send(entry, queued)
-  }
-
-  private flushAll (): void {
-    this._entries.forEach(entry => { this.flush(entry) })
-  }
-
-  /** Settles every in-flight request; queued requests stay queued for a retry. */
-  private settleActive (): void {
-    this._entries.forEach(entry => {
-      const active = entry.active
-      this.clearActive(entry)
-      active?.resolve(emptyPoints(active.closes.length))
-    })
-  }
-
-  /** Settles everything, including requests that have not been sent yet. */
-  private settleAll (): void {
-    this._entries.forEach(entry => {
-      const queued = entry.queued
-      entry.queued = null
-      if (queued !== null) queued.resolve(emptyPoints(queued.closes.length))
-    })
-    this.settleActive()
-  }
-
-  private setError (entry: ScriptEntry, code: string, line?: number, column?: number): void {
+  private setError (entry: ScriptEntry, diagnostic: PineScriptDiagnostic): void {
     entry.status = {
       id: entry.script.id,
       state: 'error',
-      code,
-      ...(line === undefined ? {} : { line }),
-      ...(column === undefined ? {} : { column })
+      code: diagnostic.code,
+      message: diagnostic.message,
+      line: diagnostic.line,
+      column: diagnostic.column
     }
+    entry.cacheKey = null
+    entry.values = null
+  }
+
+  private releaseAll (): void {
+    this._entries.forEach(entry => {
+      const pending = [...entry.pending]
+      entry.pending = []
+      pending.forEach(request => {
+        if (request.timer !== null) clearTimeout(request.timer)
+        // A promise must settle even when the runtime is torn down: the chart
+        // would otherwise wait forever for a line that will never be drawn.
+        request.resolve(emptyPoints(request.barCount))
+      })
+      this.releaseWorker(entry)
+      targets.delete(entry.handle.token)
+    })
+    this._entries = []
   }
 }
 
 /**
  * Creates a runtime for one chart.
  *
- * The runtime does not create a worker until the first calculation, so a chart
- * without scripts (the default) pays nothing.
+ * The runtime does not create a worker until the first script is applied, so a
+ * chart without scripts (the default) pays nothing.
  */
-export function createPineLikeRuntime (options: PineLikeRuntimeOptions): PineLikeRuntime {
-  return new PineLikeRuntimeImpl(options)
+export function createPineScriptRuntime (options: PineScriptRuntimeOptions): PineScriptRuntime {
+  return new PineScriptRuntimeImpl(options)
 }

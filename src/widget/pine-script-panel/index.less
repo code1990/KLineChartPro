@@ -1,0 +1,53 @@
+.klinecharts-pro-pine-script-panel {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 240px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--klinecharts-pro-popover-background-color, #fff);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--klinecharts-pro-text-color, #333);
+  pointer-events: none;
+}
+
+.klinecharts-pro-pine-script-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+
+  .klinecharts-pro-pine-script-id {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .klinecharts-pro-pine-script-state {
+    flex: none;
+    padding: 0 4px;
+    border-radius: 2px;
+    background: rgb(0 0 0 / 6%);
+  }
+
+  .klinecharts-pro-pine-script-code,
+  .klinecharts-pro-pine-script-position {
+    flex: none;
+    opacity: 0.7;
+  }
+
+  &[data-state='error'] .klinecharts-pro-pine-script-state {
+    color: #f23645;
+    background: rgb(242 54 69 / 12%);
+  }
+
+  &[data-state='ready'] .klinecharts-pro-pine-script-state {
+    color: #089981;
+    background: rgb(8 153 129 / 12%);
+  }
+}
