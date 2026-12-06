@@ -47,6 +47,7 @@ import {
   toPineScriptBars,
   type PineScriptBar,
   type PineScriptDiagnostic,
+  type PineScriptVisual,
   type PineScriptWorkerResponse
 } from './protocol'
 
@@ -91,6 +92,17 @@ export interface PineScriptRuntimeOptions {
    * indicators itself: it does not own the chart and must not reach into Core.
    */
   onScriptReady?: (handle: PineScriptHandle) => void
+  /**
+   * Called after every successful calculation with the script's visual outputs,
+   * in source order, or with an empty list when the script declared none or its
+   * latest run failed. The runtime cannot draw them either: a level is an
+   * overlay, and only the component owns the chart's overlay layer.
+   *
+   * Only a calculation announces; the probe result is stored but not reported,
+   * because it was computed from synthetic bars and nothing should be drawn
+   * before the chart has data of its own.
+   */
+  onScriptVisuals?: (handle: PineScriptHandle, visuals: PineScriptVisual[]) => void
 }
 
 export interface PineScriptRuntime {
@@ -100,6 +112,13 @@ export interface PineScriptRuntime {
   apply: (scripts: PineScriptCompiled[]) => PineScriptHandle[]
   getDeclarations: () => PineScriptDeclaration[]
   getStatuses: () => PineScriptStatus[]
+  /**
+   * Visual outputs of the last successful calculation, in source order.
+   *
+   * A pull path next to `onScriptVisuals`, so a component that rebuilt its chart
+   * can redraw the layer without waiting for the next calculation.
+   */
+  getVisuals: (id: string) => PineScriptVisual[]
   dispose: () => void
 }
 
@@ -126,6 +145,8 @@ interface ScriptEntry {
   titles: string[] | null
   /** Cached values, one array per plot slot, plus the bar key they belong to. */
   values: Array<Array<number | null>> | null
+  /** Visual outputs of the last successful run; `null` until one succeeded. */
+  visuals: PineScriptVisual[] | null
   cacheKey: string | null
   generation: number
 }
@@ -222,12 +243,14 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
   private readonly _createWorker: () => WorkerPort | null
   private readonly _timeoutMs: number
   private readonly _onScriptReady: ((handle: PineScriptHandle) => void) | null
+  private readonly _onScriptVisuals: ((handle: PineScriptHandle, visuals: PineScriptVisual[]) => void) | null
   private _entries: ScriptEntry[] = []
   private _disposed = false
 
   constructor (options: PineScriptRuntimeOptions) {
     this._createWorker = options.createWorker
     this._onScriptReady = options.onScriptReady ?? null
+    this._onScriptVisuals = options.onScriptVisuals ?? null
     const requested = options.timeoutMs
     // The budget can only be tightened: a host must not be able to turn a
     // bounded calculation into an unbounded one.
@@ -261,6 +284,7 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
         pending: [],
         titles: null,
         values: null,
+        visuals: null,
         cacheKey: null,
         generation: 0
       }
@@ -280,6 +304,12 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
 
   getStatuses (): PineScriptStatus[] {
     return this._entries.map(entry => ({ ...entry.status }))
+  }
+
+  getVisuals (id: string): PineScriptVisual[] {
+    const entry = this._entries.find(candidate => candidate.script.id === id)
+    if (entry === undefined || entry.visuals === null) return []
+    return entry.visuals.map(visual => ({ ...visual }))
   }
 
   dispose (): void {
@@ -422,7 +452,7 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
     }
     if (response.kind !== 'result') return
     const result = (response as { result?: unknown }).result
-    const success = (typeof result === 'object' && result !== null ? result : {}) as { ok?: unknown, plots?: unknown }
+    const success = (typeof result === 'object' && result !== null ? result : {}) as { ok?: unknown, plots?: unknown, visuals?: unknown }
     if (success.ok !== true || !Array.isArray(success.plots)) {
       this.setError(entry, { code: 'E_PROTOCOL', message: 'The worker returned a malformed result.', line: 1, column: 1 })
       pending.resolve(emptyPoints(pending.barCount))
@@ -447,10 +477,19 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
       values.push(series)
       titles.push(typeof plot?.title === 'string' ? plot.title : `plot ${slot + 1}`)
     }
+    const visuals = this.readVisuals(success.visuals)
+    if (visuals === null) {
+      this.setError(entry, { code: 'E_PROTOCOL', message: 'The worker returned a malformed visual output.', line: 1, column: 1 })
+      pending.resolve(emptyPoints(pending.barCount))
+      return
+    }
     if (pending.kind === 'probe') {
       // The probe only exists to discover the slots; its values are synthetic
-      // and must never reach the cache the chart reads.
-      if (entry.titles === null && titles.length > 0) {
+      // and must never reach the cache the chart reads. Its levels are stored
+      // (a level does not depend on the bars) but not announced, so nothing is
+      // drawn before the chart has data of its own.
+      entry.visuals = visuals
+      if (entry.titles === null && this.hasOutputs(entry, titles)) {
         entry.titles = titles
         entry.handle.titles = [...titles]
         this.registerTemplate(entry)
@@ -460,6 +499,7 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
     }
     entry.status = { id: entry.script.id, state: 'ready' }
     entry.values = values
+    entry.visuals = visuals
     entry.cacheKey = pending.barKey
     if (entry.titles === null) {
       // A calc can win the race against the probe (a chart may ask for data
@@ -469,7 +509,34 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
       this.registerTemplate(entry)
       this._onScriptReady?.({ ...entry.handle, titles: [...titles] })
     }
+    // Announced after the cache is updated, so a listener that reads the runtime
+    // back (`getVisuals`) sees the same list it is being handed.
+    this._onScriptVisuals?.({ ...entry.handle, titles: [...(entry.titles ?? [])] }, visuals.map(visual => ({ ...visual })))
     pending.resolve(toPoints(values, pending.barCount))
+  }
+
+  /**
+   * Narrows the worker's visual outputs, or `null` when one is malformed.
+   *
+   * The page keeps its own copy of this check rather than trusting the worker:
+   * `pine-script-ts` already refuses an unknown tag on its side, but the page
+   * cannot assume the bundle it received is the one it shipped with. `index`
+   * must equal the entry's position because the list is defined to be in source
+   * order, and a level is drawn by that position.
+   */
+  private readVisuals (value: unknown): PineScriptVisual[] | null {
+    if (!Array.isArray(value)) return null
+    const visuals: PineScriptVisual[] = []
+    for (let index = 0; index < value.length; index++) {
+      const raw = value[index] as Partial<PineScriptVisual> | null | undefined
+      if (typeof raw !== 'object' || raw === null) return null
+      if (raw.kind !== 'hline' || raw.index !== index) return null
+      if (typeof raw.title !== 'string') return null
+      const price = raw.price
+      if (!(price === null || (typeof price === 'number' && Number.isFinite(price)))) return null
+      visuals.push({ kind: 'hline', index, title: raw.title, price: price ?? null })
+    }
+    return visuals
   }
 
   private handleWorkerError (entry: ScriptEntry): void {
@@ -503,9 +570,23 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
     if (index >= 0) entry.pending.splice(index, 1)
   }
 
+  /**
+   * Whether a script has anything the chart has to draw.
+   *
+   * A script with only `hline` calls plots nothing, but its levels still have to
+   * be recalculated against the chart's own bars — the levels are read from the
+   * source, not from the probe's synthetic ones. The indicator is what makes Core
+   * ask for a calculation, so a levels-only script gets one with no figures.
+   * A script with neither plots nor levels stays without an indicator, exactly
+   * as before.
+   */
+  private hasOutputs (entry: ScriptEntry, titles: readonly string[]): boolean {
+    return titles.length > 0 || (entry.visuals?.length ?? 0) > 0
+  }
+
   private registerTemplate (entry: ScriptEntry): void {
     const titles = entry.titles ?? []
-    if (titles.length === 0) return
+    if (!this.hasOutputs(entry, titles)) return
     // Registering the same name twice is idempotent: the template is stateless
     // and the name already carries id, version and fingerprint.
     registerIndicator(createPineScriptTemplate(entry.script.name, entry.handle.shortName, titles) as CoreIndicatorTemplate<unknown, unknown, unknown>)
@@ -522,6 +603,11 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
     }
     entry.cacheKey = null
     entry.values = null
+    // A failed revision draws nothing: keeping the previous levels would leave a
+    // line on the chart that the current source no longer declares.
+    const had = entry.visuals !== null
+    entry.visuals = null
+    if (had) this._onScriptVisuals?.({ ...entry.handle, titles: [...(entry.titles ?? [])] }, [])
   }
 
   private releaseAll (): void {

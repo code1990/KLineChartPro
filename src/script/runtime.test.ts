@@ -14,6 +14,7 @@ import { afterEach, describe, expect, test } from 'vitest'
 import { compilePineScriptDeclarations, type PineScriptCompiled } from './declaration'
 import { MAX_PINE_SCRIPT_BARS } from './limits'
 import { createPineScriptRuntime, createPineScriptTemplate, type PineScriptHandle, type PineScriptRuntime } from './runtime'
+import type { PineScriptVisual } from './protocol'
 
 interface PostedRequest {
   kind: string
@@ -71,7 +72,7 @@ function bars (count: number): KLineData[] {
   }))
 }
 
-function resultOf (values: Array<Array<number | null>>, titles = ['avg']): unknown {
+function resultOf (values: Array<Array<number | null>>, titles = ['avg'], visuals: unknown[] = []): unknown {
   return {
     kind: 'result',
     id: '',
@@ -79,7 +80,8 @@ function resultOf (values: Array<Array<number | null>>, titles = ['avg']): unkno
       ok: true,
       barCount: values[0]?.length ?? 0,
       metadata: { title: 'x' },
-      plots: values.map((series, index) => ({ title: titles[index] ?? `plot ${index + 1}`, values: series }))
+      plots: values.map((series, index) => ({ title: titles[index] ?? `plot ${index + 1}`, values: series })),
+      visuals
     }
   }
 }
@@ -88,12 +90,14 @@ interface Harness {
   runtime: PineScriptRuntime
   workers: FakeWorker[]
   ready: PineScriptHandle[]
+  announced: Array<{ id: string, visuals: PineScriptVisual[] }>
   script: PineScriptCompiled
 }
 
 function harness (options: { timeoutMs?: number } = {}): Harness {
   const workers: FakeWorker[] = []
   const ready: PineScriptHandle[] = []
+  const announced: Array<{ id: string, visuals: PineScriptVisual[] }> = []
   const compiled = compilePineScriptDeclarations([{ id: 'a', languageVersion: 6, source: '//@version=6\nplot(close)\n', visible: true }])
   if (!compiled.ok || compiled.scripts[0] === undefined) throw new Error('fixture failed to compile')
   const runtime = createPineScriptRuntime({
@@ -103,9 +107,10 @@ function harness (options: { timeoutMs?: number } = {}): Harness {
       return worker
     },
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-    onScriptReady: handle => { ready.push(handle) }
+    onScriptReady: handle => { ready.push(handle) },
+    onScriptVisuals: (handle, visuals) => { announced.push({ id: handle.id, visuals }) }
   })
-  return { runtime, workers, ready, script: compiled.scripts[0] }
+  return { runtime, workers, ready, announced, script: compiled.scripts[0] }
 }
 
 /** Applies the script, answers the probe and returns a chart-ready template. */
@@ -231,7 +236,7 @@ describe('calculate', () => {
     h.workers[0]?.reply({
       kind: 'result',
       id: request?.id ?? '',
-      result: { ok: true, barCount: 4, metadata: { title: 'x' }, plots: [{ title: 'avg', values: [1, 2] }] }
+      result: { ok: true, barCount: 4, metadata: { title: 'x' }, plots: [{ title: 'avg', values: [1, 2] }], visuals: [] }
     })
     expect((await pending).every(point => Object.keys(point).length === 0)).toBe(true)
     expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
@@ -309,5 +314,158 @@ describe('lifecycle', () => {
     const points = template.calc?.(bars(2), { extendData: 'missing' } as never) as unknown[]
     expect(points).toHaveLength(2)
     expect(points.every(point => Object.keys(point as object).length === 0)).toBe(true)
+  })
+})
+
+describe('visual outputs', () => {
+  const level = (price: number | null, index = 0, title = 'level'): PineScriptVisual => ({ kind: 'hline', index, title, price })
+
+  test('a calculation announces its levels in source order', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({
+      ...(resultOf([[1, 2, 3]], ['avg'], [level(20), level(30, 1, 'upper')]) as object),
+      id: request?.id ?? ''
+    })
+    await pending
+    expect(h.announced).toHaveLength(1)
+    expect(h.announced[0]?.visuals).toEqual([level(20), level(30, 1, 'upper')])
+    expect(h.runtime.getVisuals('a')).toEqual([level(20), level(30, 1, 'upper')])
+  })
+
+  test('a levels-only script still gets an indicator, so the chart calculates it', () => {
+    const h = harness()
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    const probe = h.workers[0]?.last
+    h.workers[0]?.reply({ ...(resultOf([], [], [level(20)]) as object), id: probe?.id ?? '' })
+    // No figures, but the indicator exists: it is what makes Core ask for a
+    // calculation against the chart's own bars.
+    expect(h.ready).toHaveLength(1)
+    expect(h.ready[0]?.titles).toEqual([])
+  })
+
+  test('a script with neither plots nor levels still gets no indicator', () => {
+    const h = harness()
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    const probe = h.workers[0]?.last
+    h.workers[0]?.reply({ ...(resultOf([], []) as object), id: probe?.id ?? '' })
+    expect(h.ready).toHaveLength(0)
+  })
+
+  test('a probe is stored but not announced', () => {
+    const h = harness()
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    const probe = h.workers[0]?.last
+    h.workers[0]?.reply({
+      ...(resultOf([[null, null]], ['avg'], [level(20)]) as object),
+      id: probe?.id ?? ''
+    })
+    expect(h.announced).toHaveLength(0)
+    expect(h.runtime.getVisuals('a')).toEqual([level(20)])
+  })
+
+  test('getVisuals answers an empty list before any run and for an unknown id', () => {
+    const h = harness()
+    runtimes.push(h.runtime)
+    expect(h.runtime.getVisuals('a')).toEqual([])
+    expect(h.runtime.getVisuals('nobody')).toEqual([])
+  })
+
+  test('an unknown kind is a protocol error, not a level to skip', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({
+      ...(resultOf([[1, 2, 3]], ['avg'], [{ kind: 'fill', index: 0, title: 'a', price: 1 }]) as object),
+      id: request?.id ?? ''
+    })
+    expect((await pending).every(point => Object.keys(point).length === 0)).toBe(true)
+    expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
+    // The probe had already stored an empty list, so the failure announces the
+    // empty list again: the layer has to be told to go away either way.
+    expect(h.announced).toEqual([{ id: 'a', visuals: [] }])
+  })
+
+  test('an index that disagrees with the position is refused', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({
+      ...(resultOf([[1, 2, 3]], ['avg'], [level(20, 1)]) as object),
+      id: request?.id ?? ''
+    })
+    await pending
+    expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
+  })
+
+  test('a missing list, a non-finite level and a non-string title are refused', async () => {
+    for (const visuals of [undefined, [{ kind: 'hline', index: 0, title: 'a', price: Number.POSITIVE_INFINITY }], [{ kind: 'hline', index: 0, title: 1, price: 1 }]]) {
+      const h = start()
+      runtimes.push(h.runtime)
+      const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+      const request = h.workers[0]?.last
+      const payload = resultOf([[1, 2, 3]]) as { result: Record<string, unknown> }
+      if (visuals === undefined) delete payload.result['visuals']
+      else payload.result['visuals'] = visuals
+      h.workers[0]?.reply({ ...(payload as object), id: request?.id ?? '' })
+      await pending
+      expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
+    }
+  })
+
+  test('a null level is kept: it is a run with no bars, not a level at zero', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]], ['avg'], [level(null)]) as object), id: request?.id ?? '' })
+    await pending
+    expect(h.runtime.getVisuals('a')).toEqual([level(null)])
+  })
+
+  test('a failed revision clears the levels and says so', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const first = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]], ['avg'], [level(20)]) as object), id: h.workers[0].last.id })
+    await first
+    expect(h.announced).toHaveLength(1)
+    const next = h.template.calc(bars(4), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({
+      kind: 'error',
+      id: h.workers[0].last.id,
+      error: { code: 'E_INVALID_ARGUMENT', message: 'no', line: 2, column: 1 }
+    })
+    await next
+    expect(h.announced).toHaveLength(2)
+    expect(h.announced[1]?.visuals).toEqual([])
+    expect(h.runtime.getVisuals('a')).toEqual([])
+  })
+
+  test('applying a new list drops the previous levels', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]], ['avg'], [level(20)]) as object), id: h.workers[0].last.id })
+    await pending
+    h.runtime.apply([])
+    expect(h.runtime.getVisuals('a')).toEqual([])
+  })
+
+  test('the announced list is a copy, so a listener cannot rewrite the cache', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]], ['avg'], [level(20)]) as object), id: h.workers[0].last.id })
+    await pending
+    h.announced[0]?.visuals.pop()
+    expect(h.runtime.getVisuals('a')).toHaveLength(1)
   })
 })

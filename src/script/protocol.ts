@@ -30,6 +30,27 @@ export interface PineScriptPlot {
   values: Array<number | null>
 }
 
+/**
+ * One visual output the script declared, mirrored from `VisualOutput` in
+ * `pine-script-ts`.
+ *
+ * The `kind` tag is the schema version, so this union grows by adding tags and
+ * an unknown tag must be treated as a protocol error rather than skipped. The
+ * mirror is deliberately narrow: a `hline` is a level, not a per-bar series, so
+ * there is no array here — which is exactly why it can be drawn as one overlay
+ * instead of a second indicator figure.
+ */
+export interface PineScriptHlineVisual {
+  kind: 'hline'
+  /** Zero-based position among the script's `hline` calls, in source order. */
+  index: number
+  title: string
+  /** `null` only when the run had no bars; nothing must be drawn for it. */
+  price: number | null
+}
+
+export type PineScriptVisual = PineScriptHlineVisual
+
 export interface PineScriptDiagnostic {
   code: string
   message: string
@@ -43,6 +64,7 @@ export interface PineScriptRunSuccess {
   barCount: number
   metadata: { title: string | null }
   plots: PineScriptPlot[]
+  visuals: PineScriptVisual[]
 }
 
 export type PineScriptRunResult =

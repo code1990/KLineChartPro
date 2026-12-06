@@ -61,6 +61,8 @@ import { migrateLegacyPineLikeScripts } from './script/declaration'
 import type { PineScriptCompiled, PineScriptDeclaration } from './script/declaration'
 import { createPineScriptRuntime, type PineScriptHandle, type PineScriptRuntime, type PineScriptStatus } from './script/runtime'
 import { createPineScriptWorker } from './script/worker'
+import type { PineScriptVisual } from './script/protocol'
+import { createPineVisualOverlays, isPineVisualGroup, registerPineVisualOverlay, withoutPineVisuals } from './script/visual'
 
 export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
   ref: (chart: Omit<ChartPro, 'destroy'>) => void
@@ -263,9 +265,20 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     // The runtime discovers plot slots asynchronously (it needs the worker to
     // parse the source), so the indicator itself is created from this callback
     // rather than from `apply()`'s return value.
-    onScriptReady: handle => { onScriptReady(handle) }
+    onScriptReady: handle => { onScriptReady(handle) },
+    // Visual outputs are not indicator figures, so they are drawn into a private
+    // overlay layer instead. The runtime only reports them; the chart is here.
+    onScriptVisuals: (handle, visuals) => { onScriptVisuals(handle, visuals) }
   })
   const pineScriptIndicators = new Map<string, string>()
+  /**
+   * Latest visual outputs per script, in source order.
+   *
+   * Kept next to the indicator map rather than inside it because a level is not
+   * an indicator figure: the two are drawn by different layers and removed by
+   * different calls.
+   */
+  const pineScriptVisuals = new Map<string, { token: string, visuals: PineScriptVisual[] }>()
   // Declaration snapshot for the read-only status panel. The runtime stays the
   // single source of truth; this signal only tells the panel that the list was
   // replaced (and therefore that polling has to re-arm).
@@ -276,6 +289,57 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const removePineScriptIndicators = (): void => {
     pineScriptIndicators.forEach(indicatorId => { widget?.removeIndicator({ id: indicatorId }) })
     pineScriptIndicators.clear()
+    pineScriptVisuals.clear()
+    removePineVisuals()
+  }
+
+  /**
+   * Drops every level of the script layer.
+   *
+   * The groups are private and per script, so the layer is found by prefix
+   * rather than by remembering ids: a removed script, a superseded revision and
+   * a chart rebuilt from a Workspace all have to leave nothing behind.
+   */
+  function removePineVisuals (): void {
+    if (widget === null) return
+    widget.getOverlays()
+      .filter(overlay => isPineVisualGroup(overlay.groupId))
+      .forEach(overlay => { widget?.removeOverlay({ id: overlay.id }) })
+  }
+
+  /**
+   * Rebuilds the whole level layer from the latest calculation of every script.
+   *
+   * Whole-layer replacement rather than a diff: a level has no identity beyond
+   * its position in one script's source, so an edit that reorders or removes one
+   * is only correct if the previous layer is gone first. A `price: null` entry
+   * draws nothing — it is a run with no bars, not a level at zero.
+   */
+  function applyPineVisuals (): void {
+    removePineVisuals()
+    if (widget === null) return
+    pineScriptVisuals.forEach((entry, id) => {
+      // A late callback from a superseded revision must not add a line back.
+      if (!pineScriptRuntime.getDeclarations().some(declaration => declaration.id === id)) return
+      createPineVisualOverlays(entry.visuals, entry.token).forEach(overlay => {
+        // The template is generic over its `extendData`, while the chart's
+        // signature is the untyped one; the template is the only reader of it.
+        widget?.createOverlay(overlay as unknown as OverlayCreate)
+      })
+    })
+  }
+
+  /**
+   * The runtime's report of one script's visual outputs.
+   *
+   * Stored before it is drawn, so `getVisuals` and the chart agree even if a
+   * later step throws. Nothing is drawn when the runtime has already dropped the
+   * script: `onScriptReady` refuses a superseded revision for the same reason.
+   */
+  function onScriptVisuals (handle: PineScriptHandle, visuals: PineScriptVisual[]): void {
+    if (!pineScriptRuntime.getDeclarations().some(declaration => declaration.id === handle.id)) return
+    pineScriptVisuals.set(handle.id, { token: handle.token, visuals })
+    applyPineVisuals()
   }
 
   /**
@@ -322,14 +386,14 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   const refreshDrawingObjects = (): DrawingObject[] => {
     // The structure layer is host data, not a user drawing: it must not appear
     // in the drawing manager or the drawing export.
-    const objects = widget?.getOverlays()
+    const objects = withoutPineVisuals(widget?.getOverlays() ?? [])
       .filter(overlay => overlay.groupId !== STRUCTURE_EVENT_GROUP_ID)
-      .map(createDrawingObject) ?? []
+      .map(createDrawingObject)
     setDrawingObjects(objects)
     return objects
   }
 
-  const getDrawingOverlays = (): WorkspaceOverlay[] => widget?.getOverlays()
+  const getDrawingOverlays = (): WorkspaceOverlay[] => withoutPineVisuals(widget?.getOverlays() ?? [])
     .filter(overlay => overlay.groupId !== chartEventGroupId && overlay.groupId !== STRUCTURE_EVENT_GROUP_ID)
     .map(createWorkspaceOverlay)
     .filter((overlay): overlay is WorkspaceOverlay => overlay !== null) ?? []
@@ -487,7 +551,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
 
   const replaceDrawingObjects = (overlays: WorkspaceOverlay[]): boolean => {
     if (!widget || !overlays.every(overlay => typeof overlay?.name === 'string' && Array.isArray(overlay.points))) return false
-    widget.getOverlays().filter(overlay => overlay.groupId !== chartEventGroupId && overlay.groupId !== STRUCTURE_EVENT_GROUP_ID).forEach(overlay => widget?.removeOverlay({ id: overlay.id }))
+    withoutPineVisuals(widget.getOverlays()).filter(overlay => overlay.groupId !== chartEventGroupId && overlay.groupId !== STRUCTURE_EVENT_GROUP_ID).forEach(overlay => widget?.removeOverlay({ id: overlay.id }))
     overlays.forEach(createDrawingOverlay)
     const replaced = getDrawingOverlays().length === overlays.length
     refreshDrawingObjects()
@@ -986,7 +1050,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     }
     const managedGroups = getManagedAnnotationGroups(option)
     const managed = new Set(managedGroups)
-    const overlays = (widget?.getOverlays() ?? [])
+    const overlays = withoutPineVisuals(widget?.getOverlays() ?? [])
       .filter(overlay => overlay.groupId !== chartEventGroupId && overlay.groupId !== STRUCTURE_EVENT_GROUP_ID && !managed.has(overlay.groupId))
       .map(overlay => {
         const serialized = createWorkspaceOverlay(overlay)
@@ -1305,6 +1369,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     // The template lives in Pro, so it is registered on the core module that
     // `init()` below uses, right before the first chart is created.
     registerStructureEventOverlay()
+    registerPineVisualOverlay()
     widget = init(widgetRef!, {
       formatter: {
         formatDate: ({ dateTimeFormat, timestamp, type }) => {

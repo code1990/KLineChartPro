@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * P13.1 production-build fixture: a script's `hline` levels reach the chart.
+   *
+   * The values are asserted in Node against the `pine-script-ts` goldens; this
+   * page is about the integration the goldens cannot see — that a level becomes
+   * a real overlay in a private group, that the group stays out of the drawing
+   * manager and the Workspace, that it is rebuilt when the source changes, that
+   * a resize and a destroy/rebuild leave nothing behind, and that no error is
+   * raised on the way.
+   *
+   * The level colour is #9AA4B2 and the layer is dashed, so a pixel count of
+   * that exact ink is evidence of the layer and not of candles, grid or axis.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  const createBar = index => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.15 * index
+    return {
+      timestamp: 1700000000000 + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  }
+  const DATA = Array.from({ length: 160 }, (_, index) => createBar(index))
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // Two levels with distinct titles, plus one plot so the same script also draws
+  // a line: a level must not disturb the plot path.
+  const WITH_LEVELS = '//@version=6\nindicator("levels")\nlevel = input.float(122, "level")\nhline(level, title="upper")\nhline(level - 8, title="lower")\nplot(ta.sma(close, 5), "avg")\n'
+  const WITHOUT_LEVELS = '//@version=6\nindicator("no levels")\nplot(ta.sma(close, 5), "avg")\n'
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 250))
+
+  const makePro = (scripts) => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'P131', name: 'Pine v6 levels', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    pineScripts: scripts
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const waitReady = async (pro, timeout = 6000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  /** Pixels of the level ink (#9AA4B2), with a tolerance that no other ink meets. */
+  const levelInk = () => {
+    let count = 0
+    for (const canvas of document.querySelectorAll('canvas')) {
+      const context = canvas.getContext('2d')
+      if (context === null) continue
+      let data
+      try { data = context.getImageData(0, 0, canvas.width, canvas.height).data } catch { continue }
+      for (let index = 0; index < data.length; index += 4) {
+        if (Math.abs(data[index] - 0x9a) <= 4 && Math.abs(data[index + 1] - 0xa4) <= 4 && Math.abs(data[index + 2] - 0xb2) <= 4) count += 1
+      }
+    }
+    return count
+  }
+
+  /** Pixels of plot slot 0 (#FF00FF), which is how the line path is spotted. */
+  const plotInk = () => {
+    let count = 0
+    for (const canvas of document.querySelectorAll('canvas')) {
+      const context = canvas.getContext('2d')
+      if (context === null) continue
+      let data
+      try { data = context.getImageData(0, 0, canvas.width, canvas.height).data } catch { continue }
+      for (let index = 0; index < data.length; index += 4) {
+        if (data[index] > 200 && data[index + 1] < 80 && data[index + 2] > 200) count += 1
+      }
+    }
+    return count
+  }
+
+  const baseline = levelInk()
+
+  // 1) A script with levels reaches ready and draws them.
+  let pro = makePro([{ id: 'levels', languageVersion: 6, source: WITH_LEVELS, visible: true }])
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the script reaches ready', JSON.stringify(statuses))
+
+  await settle()
+  const drawn = levelInk()
+  expect(drawn > baseline + 100, 'the levels reach the canvas', `${baseline} before / ${drawn} after`)
+  expect(plotInk() > 20, 'the plot line still reaches the canvas', `${plotInk()} magenta pixels`)
+
+  // 2) The layer is private: not a drawing object, not a Workspace overlay.
+  const drawings = pro.getDrawingObjects()
+  expect(drawings.length === 0, 'levels are not drawing objects', JSON.stringify(drawings))
+
+  const workspace = pro.exportWorkspace()
+  const privateGroups = (workspace.overlays ?? []).filter(overlay => String(overlay.groupId ?? '').startsWith('__pro_pine_visual'))
+  expect(privateGroups.length === 0, 'levels stay out of the Workspace overlay list', JSON.stringify(privateGroups))
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the declaration is still what is exported', JSON.stringify(workspace.pineScripts))
+
+  // 3) A resize keeps the layer: points are values, so nothing has to be remeasured.
+  const chart = document.querySelector('#chart')
+  chart.style.width = '640px'
+  window.dispatchEvent(new Event('resize'))
+  await settle()
+  expect(levelInk() > baseline + 100, 'a resize keeps the levels', `${levelInk()} pixels`)
+
+  // 4) A source change without levels removes the layer instead of leaving it.
+  pro.setPineScripts([{ id: 'levels', languageVersion: 6, source: WITHOUT_LEVELS, visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the replacement script runs', JSON.stringify(statuses))
+  await settle()
+  expect(levelInk() <= baseline + 20, 'the levels are gone with the source', `${levelInk()} pixels`)
+
+  // 5) A level that the interpreter refuses becomes an error status, not a line.
+  pro.setPineScripts([{ id: 'levels', languageVersion: 6, source: '//@version=6\nhline(close)\n', visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error' && statuses[0]?.code === 'E_INVALID_ARGUMENT', 'a series level is refused', JSON.stringify(statuses[0]))
+  await settle()
+  expect(levelInk() <= baseline + 20, 'a refused level draws nothing', `${levelInk()} pixels`)
+
+  // 6) destroy/rebuild leaves nothing behind.
+  pro.setPineScripts([{ id: 'levels', languageVersion: 6, source: WITH_LEVELS, visible: true }])
+  await settle()
+  await waitReady(pro)
+  await settle()
+  expect(levelInk() > baseline + 100, 'the levels come back after an error', `${levelInk()} pixels`)
+
+  pro.destroy()
+  pro = null
+  await settle()
+  expect(terminated.length === created.length, 'every worker is terminated on destroy', `${created.length} created / ${terminated.length} terminated`)
+
+  pro = makePro([{ id: 'levels', languageVersion: 6, source: WITH_LEVELS, visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt chart runs again', JSON.stringify(statuses))
+  await settle()
+  expect(levelInk() > baseline + 100, 'a rebuilt chart draws the levels again', `${levelInk()} pixels`)
+  // Left alive on purpose: the acceptance screenshot is taken after the last
+  // check, and a destroyed chart would leave nothing to look at.
+
+  window.__p131 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    created: created.length,
+    terminated: terminated.length,
+    errors
+  }
+  document.title = window.__p131.passed === window.__p131.total && errors.length === 0 ? 'P13.1 OK' : 'P13.1 FAILED'
+</script>
+</body>
+</html>
