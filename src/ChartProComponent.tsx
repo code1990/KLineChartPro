@@ -294,11 +294,12 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   /**
-   * Drops every level of the script layer.
+   * Drops every visual of the script layer.
    *
    * The groups are private and per script, so the layer is found by prefix
    * rather than by remembering ids: a removed script, a superseded revision and
-   * a chart rebuilt from a Workspace all have to leave nothing behind.
+   * a chart rebuilt from a Workspace all have to leave nothing behind. Levels
+   * and lines share a group, so one call clears both.
    */
   function removePineVisuals (): void {
     if (widget === null) return
@@ -308,12 +309,13 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   /**
-   * Rebuilds the whole level layer from the latest calculation of every script.
+   * Rebuilds the whole visual layer from the latest calculation of every script.
    *
-   * Whole-layer replacement rather than a diff: a level has no identity beyond
-   * its position in one script's source, so an edit that reorders or removes one
+   * Whole-layer replacement rather than a diff: a visual has no identity beyond
+   * its position in one script's result, so an edit that reorders or removes one
    * is only correct if the previous layer is gone first. A `price: null` entry
-   * draws nothing — it is a run with no bars, not a level at zero.
+   * draws nothing — it is a run with no bars, not a level at zero — and a line
+   * the script deleted is simply absent from the new list.
    */
   function applyPineVisuals (): void {
     removePineVisuals()

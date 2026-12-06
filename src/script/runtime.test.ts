@@ -319,6 +319,7 @@ describe('lifecycle', () => {
 
 describe('visual outputs', () => {
   const level = (price: number | null, index = 0, title = 'level'): PineScriptVisual => ({ kind: 'hline', index, title, price })
+  const segment = (x1: number, y1: number, x2: number, y2: number, index = 0): PineScriptVisual => ({ kind: 'line', index, x1, y1, x2, y2 })
 
   test('a calculation announces its levels in source order', async () => {
     const h = start()
@@ -345,6 +346,66 @@ describe('visual outputs', () => {
     // calculation against the chart's own bars.
     expect(h.ready).toHaveLength(1)
     expect(h.ready[0]?.titles).toEqual([])
+  })
+
+  test('a lines-only script still gets an indicator, so the chart calculates it', () => {
+    const h = harness()
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    const probe = h.workers[0]?.last
+    h.workers[0]?.reply({ ...(resultOf([], [], [segment(0, 1, 2, 2)]) as object), id: probe?.id ?? '' })
+    expect(h.ready).toHaveLength(1)
+  })
+
+  test('a calculation announces its lines after its levels, with the same indexes', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({
+      ...(resultOf([[1, 2, 3]], ['avg'], [level(20), segment(0, 1, 2, 2, 1)]) as object),
+      id: request?.id ?? ''
+    })
+    await pending
+    // The declaration prefix is what lets a host keep a level's identity across
+    // two runs: drawing a line never renumbers a level.
+    expect(h.announced[0]?.visuals).toEqual([level(20), segment(0, 1, 2, 2, 1)])
+    expect(h.runtime.getVisuals('a')).toEqual([level(20), segment(0, 1, 2, 2, 1)])
+  })
+
+  test('a fractional bar index, a non-finite price and a missing coordinate are refused', async () => {
+    const malformed: unknown[][] = [
+      [segment(1.5, 1, 2, 2)],
+      [segment(0, Number.POSITIVE_INFINITY, 2, 2)],
+      [segment(0, 1, 2, Number.NaN)],
+      [{ kind: 'line', index: 0, x1: 0, y1: 1, x2: 2 }],
+      [{ kind: 'line', index: 0, x1: '0', y1: 1, x2: 2, y2: 3 }]
+    ]
+    for (const visuals of malformed) {
+      const h = start()
+      runtimes.push(h.runtime)
+      const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+      h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]], ['avg'], visuals) as object), id: h.workers[0].last.id })
+      await pending
+      expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
+    }
+  })
+
+  test('a field the kind does not have is refused, not ignored', async () => {
+    // The tag is the schema version: a `line` with a `title` is not an older
+    // line, it is a payload this build never produced.
+    const malformed: unknown[][] = [
+      [{ kind: 'line', index: 0, x1: 0, y1: 1, x2: 2, y2: 3, title: 'a' }],
+      [{ kind: 'hline', index: 0, title: 'a', price: 1, x1: 0 }]
+    ]
+    for (const visuals of malformed) {
+      const h = start()
+      runtimes.push(h.runtime)
+      const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+      h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]], ['avg'], visuals) as object), id: h.workers[0].last.id })
+      await pending
+      expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
+    }
   })
 
   test('a script with neither plots nor levels still gets no indicator', () => {

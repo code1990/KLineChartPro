@@ -1,5 +1,5 @@
 /**
- * P13.1: the private overlay layer a script's `hline` levels are drawn into.
+ * P13.1/P13.2: the private overlay layer a script's visuals are drawn into.
  *
  * These pin the layer's contract rather than its pixels: what may be drawn, what
  * must never be drawn, and how the layer is kept out of everything the user owns
@@ -11,7 +11,11 @@ import { describe, expect, test } from 'vitest'
 import {
   PINE_VISUAL_GROUP_PREFIX,
   PINE_VISUAL_HLINE_COLOR,
+  PINE_VISUAL_HLINE_TEMPLATE,
+  PINE_VISUAL_LINE_OVERLAY_NAME,
+  PINE_VISUAL_LINE_TEMPLATE,
   PINE_VISUAL_OVERLAY_NAME,
+  createPineVisualLineStyles,
   createPineVisualOverlay,
   createPineVisualOverlays,
   createPineVisualStyles,
@@ -26,6 +30,15 @@ const level = (price: number | null, index = 0, title = 'level'): PineScriptVisu
   index,
   title,
   price
+})
+
+const segment = (x1: number, y1: number, x2: number, y2: number, index = 0): PineScriptVisual => ({
+  kind: 'line',
+  index,
+  x1,
+  y1,
+  x2,
+  y2
 })
 
 describe('group identity', () => {
@@ -82,8 +95,24 @@ describe('a whole layer', () => {
     expect(overlays[0]?.extendData).toEqual({ label: 'b', index: 1 })
   })
 
-  test('no levels build no overlays', () => {
+  test('no visuals build no overlays', () => {
     expect(createPineVisualOverlays([], 'g')).toEqual([])
+  })
+
+  test('levels and lines keep the interpreter order, each with its own template', () => {
+    const overlays = createPineVisualOverlays([level(50, 0, 'mid'), segment(0, 10, 2, 20, 1)], 'g')
+    expect(overlays.map(overlay => overlay.name)).toEqual([PINE_VISUAL_OVERLAY_NAME, PINE_VISUAL_LINE_OVERLAY_NAME])
+    expect(overlays.map(overlay => overlay.points)).toEqual([
+      [{ value: 50 }],
+      [{ dataIndex: 0, value: 10 }, { dataIndex: 2, value: 20 }]
+    ])
+    expect(new Set(overlays.map(overlay => overlay.groupId))).toEqual(new Set([pineVisualGroupId('g')]))
+  })
+
+  test('a line that cannot be drawn is dropped, not left as a hole', () => {
+    const overlays = createPineVisualOverlays([segment(0.5, 1, 1, 2, 0), segment(1, 3, 2, 4, 1)], 'g')
+    expect(overlays).toHaveLength(1)
+    expect(overlays[0]?.points).toEqual([{ dataIndex: 1, value: 3 }, { dataIndex: 2, value: 4 }])
   })
 })
 
@@ -128,5 +157,88 @@ describe('what is drawn', () => {
     const styles = createPineVisualStyles()
     expect(styles.line).toMatchObject({ color: PINE_VISUAL_HLINE_COLOR, size: 1, style: 'dashed' })
     expect(styles.text).toMatchObject({ color: PINE_VISUAL_HLINE_COLOR, size: 10 })
+  })
+
+  test('the level template still draws one horizontal line from one point', () => {
+    // Pinned here as well because the two templates share the layer: a change
+    // that made a level need two points would break every existing script.
+    expect(PINE_VISUAL_HLINE_TEMPLATE.totalStep).toBe(2)
+    const figures = PINE_VISUAL_HLINE_TEMPLATE.createPointFigures?.({
+      overlay: { extendData: { label: 'upper', index: 0 } },
+      coordinates: [{ x: 0, y: 30 }],
+      bounding: { width: 200 }
+    } as never) as Array<{ type: string, attrs: { coordinates: Array<{ x: number, y: number }> } }>
+    expect(figures[0]?.type).toBe('line')
+    expect(figures[0]?.attrs.coordinates).toEqual([{ x: 0, y: 30 }, { x: 200, y: 30 }])
+    expect(figures[1]?.type).toBe('text')
+  })
+})
+
+describe('a segment', () => {
+  test('two points, in chart bar indexes, in its own group and template', () => {
+    const overlay = createPineVisualOverlay(segment(0, 10, 2, 20), pineVisualGroupId('1:a:x'))
+    expect(overlay).not.toBeNull()
+    expect(overlay?.name).toBe(PINE_VISUAL_LINE_OVERLAY_NAME)
+    expect(overlay?.groupId).toBe(`${PINE_VISUAL_GROUP_PREFIX}:1:a:x`)
+    expect(overlay?.paneId).toBe('candle_pane')
+    expect(overlay?.lock).toBe(true)
+    // `dataIndex`, not a timestamp and not a pixel: the script's `bar_index` is
+    // the chart's bar index, so a resize and a scroll need no work here.
+    expect(overlay?.points).toEqual([{ dataIndex: 0, value: 10 }, { dataIndex: 2, value: 20 }])
+  })
+
+  test('a segment is solid, one pixel, and the same neutral colour as a level', () => {
+    const styles = createPineVisualLineStyles()
+    expect(styles.line).toMatchObject({ color: PINE_VISUAL_HLINE_COLOR, size: 1, style: 'solid' })
+  })
+
+  test('a coordinate left of the first bar is still a segment', () => {
+    // The interpreter allows a negative bar index; the axis extrapolates, so the
+    // endpoint is simply off-screen rather than absent.
+    expect(createPineVisualOverlay(segment(-10, 1, 0, 2), 'g')?.points).toEqual([
+      { dataIndex: -10, value: 1 },
+      { dataIndex: 0, value: 2 }
+    ])
+  })
+
+  test('a fractional bar index draws nothing', () => {
+    expect(createPineVisualOverlay(segment(1.5, 1, 2, 2), 'g')).toBeNull()
+    expect(createPineVisualOverlay(segment(1, 1, 2.5, 2), 'g')).toBeNull()
+  })
+
+  test('a non-finite price draws nothing', () => {
+    expect(createPineVisualOverlay(segment(0, Number.POSITIVE_INFINITY, 1, 2), 'g')).toBeNull()
+    expect(createPineVisualOverlay(segment(0, 1, 1, Number.NaN), 'g')).toBeNull()
+  })
+
+  test('the template draws one figure from the two overlay coordinates', () => {
+    // Two points complete a segment; an overlay created with the wrong step
+    // count would be treated by Core as still being drawn.
+    expect(PINE_VISUAL_LINE_TEMPLATE.totalStep).toBe(3)
+    expect(PINE_VISUAL_LINE_TEMPLATE.name).toBe(PINE_VISUAL_LINE_OVERLAY_NAME)
+    const figures = PINE_VISUAL_LINE_TEMPLATE.createPointFigures?.({
+      coordinates: [{ x: 10, y: 20 }, { x: 30, y: 40 }]
+    } as never)
+    // Coordinates in, coordinates out: nothing here measures a pixel or looks up
+    // a timestamp, which is what makes a resize free.
+    expect(figures).toEqual([
+      { type: 'line', attrs: { coordinates: [{ x: 10, y: 20 }, { x: 30, y: 40 }] } }
+    ])
+  })
+
+  test('the template draws nothing when one endpoint has no coordinate', () => {
+    // A half-resolved endpoint would draw a segment to (0, 0), which is a line
+    // the script never asked for.
+    expect(PINE_VISUAL_LINE_TEMPLATE.createPointFigures?.({ coordinates: [{ x: 10, y: 20 }] } as never)).toEqual([])
+    expect(PINE_VISUAL_LINE_TEMPLATE.createPointFigures?.({ coordinates: [{ x: 10 }, { x: 30, y: 40 }] } as never)).toEqual([])
+  })
+
+  test('a zero-length segment is a segment, not an absent one', () => {
+    // Two identical points draw nothing visible, but they are what the script
+    // asked for; dropping the entry would make the layer disagree with the run.
+    expect(createPineVisualOverlay(segment(3, 5, 3, 5), 'g')?.points).toEqual([
+      { dataIndex: 3, value: 5 },
+      { dataIndex: 3, value: 5 }
+    ])
   })
 })

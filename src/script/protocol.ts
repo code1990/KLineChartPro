@@ -49,7 +49,35 @@ export interface PineScriptHlineVisual {
   price: number | null
 }
 
-export type PineScriptVisual = PineScriptHlineVisual
+/**
+ * One line that was still alive when the run ended.
+ *
+ * A snapshot, not a command: the script may have created, moved and deleted
+ * lines while the bars ran, and only the survivors reach the page. There is no
+ * id here — the interpreter's heap id is private to one run and would mean
+ * nothing across two — so `index` is the entry's position in `visuals`.
+ *
+ * `x` is a `bar_index`, and a `bar_index` is an index into the bar array the
+ * worker was given. Core hands that same array to an indicator's `calc`, so `x`
+ * is also the chart's `dataIndex` and the two need no translation. That equality
+ * is the whole reason this shape can be drawn with public overlay points.
+ *
+ * `y` is a price. Both endpoints are finite, and `x` is a safe integer, because
+ * the interpreter refuses anything else before it builds a result.
+ */
+export interface PineScriptLineVisual {
+  kind: 'line'
+  /** Position in `visuals`; contiguous, so deleting a line renumbers the rest. */
+  index: number
+  /** First endpoint: bar index and price. */
+  x1: number
+  y1: number
+  /** Second endpoint: bar index and price. */
+  x2: number
+  y2: number
+}
+
+export type PineScriptVisual = PineScriptHlineVisual | PineScriptLineVisual
 
 export interface PineScriptDiagnostic {
   code: string

@@ -174,6 +174,16 @@ function emptyPoints (length: number): PineScriptPoint[] {
   return points
 }
 
+/** The exact own keys each visual kind may carry. */
+const HLINE_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'price', 'title'])
+const LINE_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'x1', 'x2', 'y1', 'y2'])
+
+/** Whether a record carries exactly `keys` as its own enumerable keys. */
+function hasOnlyKeys (value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const own = Object.keys(value)
+  return own.length === keys.length && keys.every(key => Object.prototype.hasOwnProperty.call(value, key))
+}
+
 /** Values per plot → Core points, one per bar, only finite values kept. */
 function toPoints (values: Array<Array<number | null>>, barCount: number): PineScriptPoint[] {
   const points = emptyPoints(barCount)
@@ -522,19 +532,48 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
    * `pine-script-ts` already refuses an unknown tag on its side, but the page
    * cannot assume the bundle it received is the one it shipped with. `index`
    * must equal the entry's position because the list is defined to be in source
-   * order, and a level is drawn by that position.
+   * order, and every visual is drawn by that position.
+   *
+   * Each kind is checked against its own exact key set, for the same reason the
+   * worker checks it: the tag is the schema version, so a `line` carrying a
+   * `title` is not an older or newer line, it is a payload this build never
+   * produced. An unknown tag refuses the whole list — skipping one entry would
+   * draw a chart that disagrees with the source — and the caller turns that into
+   * `E_PROTOCOL` and an empty layer.
    */
   private readVisuals (value: unknown): PineScriptVisual[] | null {
     if (!Array.isArray(value)) return null
     const visuals: PineScriptVisual[] = []
     for (let index = 0; index < value.length; index++) {
-      const raw = value[index] as Partial<PineScriptVisual> | null | undefined
+      const raw = value[index] as Record<string, unknown> | null | undefined
       if (typeof raw !== 'object' || raw === null) return null
-      if (raw.kind !== 'hline' || raw.index !== index) return null
-      if (typeof raw.title !== 'string') return null
-      const price = raw.price
-      if (!(price === null || (typeof price === 'number' && Number.isFinite(price)))) return null
-      visuals.push({ kind: 'hline', index, title: raw.title, price: price ?? null })
+      if (raw['index'] !== index) return null
+      const kind = raw['kind']
+      if (kind === 'hline') {
+        if (!hasOnlyKeys(raw, HLINE_VISUAL_KEYS)) return null
+        const title = raw['title']
+        const price = raw['price']
+        if (typeof title !== 'string') return null
+        if (!(price === null || (typeof price === 'number' && Number.isFinite(price)))) return null
+        visuals.push({ kind: 'hline', index, title, price: price ?? null })
+        continue
+      }
+      if (kind === 'line') {
+        if (!hasOnlyKeys(raw, LINE_VISUAL_KEYS)) return null
+        const x1 = raw['x1']
+        const y1 = raw['y1']
+        const x2 = raw['x2']
+        const y2 = raw['y2']
+        // A bar index must name a bar exactly; a price only has to be finite.
+        // Anything else is a payload the runtime could not have produced.
+        if (typeof x1 !== 'number' || !Number.isSafeInteger(x1)) return null
+        if (typeof x2 !== 'number' || !Number.isSafeInteger(x2)) return null
+        if (typeof y1 !== 'number' || !Number.isFinite(y1)) return null
+        if (typeof y2 !== 'number' || !Number.isFinite(y2)) return null
+        visuals.push({ kind: 'line', index, x1, y1, x2, y2 })
+        continue
+      }
+      return null
     }
     return visuals
   }
