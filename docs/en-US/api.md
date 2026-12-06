@@ -20,7 +20,7 @@ new KLineChartPro(
     datafeed: Datafeed;
     structureEvents?: StructureEvent[];
     mtfScanResults?: MtfScanResult[];
-    pineLikeScripts?: PineLikeScriptDeclaration[];
+    pineScripts?: PineScriptDeclaration[];
   }
 ) => KLineChartPro
 ```
@@ -39,7 +39,7 @@ new KLineChartPro(
 + `subIndicators` Sub indicators
 + `structureEvents` BoS/ChoCH structure facts supplied by the host; validated as a whole, so an invalid entry makes the constructor throw. See `setStructureEvents`.
 + `mtfScanResults` Completed multi-timeframe scan rows supplied by the host; validated as a whole, so an invalid row makes the constructor throw. See `setMtfScanResults`.
-+ `pineLikeScripts` Restricted version-1 indicator script declarations supplied by the host; validated as a whole, so an invalid entry makes the constructor throw. See `setPineLikeScripts`.
++ `pineScripts` Pine v6 indicator script declarations supplied by the host; validated as a whole, so an invalid entry makes the constructor throw. See `setPineScripts`.
 + `datafeed` Market data source. Pro calls `unsubscribe()` before a `symbol`/`period` switch, a public operation that triggers an internal data reset, or `destroy()`; any bar the source still pushes through the old callback afterwards (including a late first push) is ignored — it is neither written to the current chart nor used to evaluate alerts, so no extra cancellation token is needed.
 + `exportIndicatorTemplates()` Exports templates for the indicators currently on the chart. A template contains only the name, calculation parameters, visibility, and main/sub-pane placement, so it can be JSON serialized.
 + `applyIndicatorTemplate(template)` Applies a template to an existing indicator with the same name and placement on the current chart. It returns `true` on success and `false` if the template is invalid or the indicator does not exist.
@@ -171,38 +171,46 @@ Sets or reads the main price scale. `mode` supports `normal`, `percentage`, `log
 
 Reads or changes a Y axis that actually exists in core. `AxisPriceScale` contains stable `paneId`, `axisId`, and the same mode/inverted/locked fields. A missing target returns `false` and changes no other axis. Workspace persists these axis states; older workspaces still restore only the main price scale.
 
-### setPineLikeScripts(declarations) / getPineLikeScripts() / getPineLikeScriptStatuses()
+### setPineScripts(declarations) / getPineScripts() / getPineScriptStatuses()
 ```typescript
-(declarations: PineLikeScriptDeclaration[]) => boolean
-() => PineLikeScriptDeclaration[]
-() => PineLikeScriptStatus[]
+(declarations: PineScriptDeclaration[]) => boolean
+() => PineScriptDeclaration[]
+() => PineScriptStatus[]
 ```
 
-Declares restricted version-1 indicator scripts supplied by the host. `PineLikeScriptDeclaration` is plain JSON — `{ id, languageVersion: 1, source, visible }`. It is neither a Pine Script compatibility layer nor a script editor: `source` only accepts three fixed statements (`indicator("title"[, overlay = <boolean>])`, `<constant> = <positive integer>`, `plot(sma|ema|rsi(close, <constant>))`), with no variables, expressions, conditions, loops, historical indexing, multiple outputs or sub-panes.
+Declares Pine v6 indicator scripts supplied by the host. `PineScriptDeclaration` is plain JSON — `{ id, languageVersion: 6, source, visible }` — where `source` is v6 text the interpreter parses and runs bar by bar inside a worker. The available syntax and functions are exactly the `pine-script-ts` whitelist; anything else becomes a diagnostic at parse or run time, never a silent downgrade and never a main-thread fallback.
 
-- Limits: at most 8 scripts; `id` is 1–64 characters from `A-Z a-z 0-9 _ -` and must be unique; `source` is at most 8 KiB of UTF-8; `languageVersion` only accepts `1`.
-- Atomic replacement: there is no per-item append. `setPineLikeScripts` validates the whole list first, then replaces every script and returns `true`; if any script is invalid it returns `false` and leaves the chart, the worker and the statuses untouched.
+- Limits: at most 4 scripts; `id` is 1–64 characters from `A-Z a-z 0-9 _ -` and must be unique; `source` is at most 16 KiB of UTF-8; `languageVersion` only accepts `6`. One calculation covers at most 2,000 bars, 128 statements and 32 `plot` calls within a 1 second budget; exceeding any of them only turns that script into `error`.
+- Atomic replacement: there is no per-item append. `setPineScripts` validates the whole list first, then replaces every script and returns `true`; if any script is invalid it returns `false` and leaves the chart, the workers and the statuses untouched.
 - Registration key: the internal name is built from a fixed prefix, the language version, the `id` and a content fingerprint of `source`; the legend shows `Pine: <title>`. Changing the source of an `id` produces a new key, so an old line is never reused by a new script.
-- Execution: each chart instance owns one module worker. The main thread only validates, freezes the AST and reads `close`; the worker re-validates and runs the built-in `sma`/`ema`/`rsi`. Nothing is `eval`ed and nothing falls back to the main thread. One calculation covers at most 50,000 bars; an oversized chart, an unavailable worker, a malformed message, a runtime error or a 2 second deadline all produce one empty point per bar plus a status.
-- Script indicators are not user indicators: they have no Pro tooltip buttons, never appear in `exportIndicatorTemplates()` or in the Workspace `indicators` list, and do not accept style edits; their lifetime is decided by the declarations alone.
-- `getPineLikeScriptStatuses()` returns serializable statuses `{ id, state: 'ready' | 'loading' | 'error', code?, line?, column? }` and never exposes a worker, a promise, an AST, a bar or a stack. A failure during execution only turns that script into `error` with an empty line; other scripts and ordinary indicators keep working.
+- Execution: each chart instance owns one module worker per script; nothing is shared, nothing is `eval`ed, and a superseded request is discarded so a late answer cannot paint an old state. Script indicators are not user indicators: they have no Pro tooltip buttons, never appear in `exportIndicatorTemplates()` or in the Workspace `indicators` list, and do not accept style edits.
+- `getPineScriptStatuses()` returns serializable statuses `{ id, state: 'ready' | 'loading' | 'error', code?, message?, line?, column? }` and never exposes a worker, a promise, an AST, a bar or a stack. A failing script only affects itself.
 
 ```ts
-chart.setPineLikeScripts([
-  { id: 'fast', languageVersion: 1, source: 'indicator("EMA 9", overlay = true)\nlength = 9\nplot(ema(close, length))\n', visible: true }
+chart.setPineScripts([
+  { id: 'fast', languageVersion: 6, source: '//@version=6\nindicator("EMA 9")\nplot(ta.ema(close, 9))\n', visible: true }
 ])
-chart.getPineLikeScriptStatuses() // [{ id: 'fast', state: 'ready' }]
+chart.getPineScriptStatuses() // [{ id: 'fast', state: 'ready' }]
 ```
 
-Workspace stores the declarations (including the source text) in the `pineLikeScripts` field. The source is user-exported configuration data; Pro never writes it to logs, events or screenshots. An import validates the field as a whole first and returns `false` before removing indicators/overlays or stopping a replay when any script is invalid. An older workspace without the field is treated as declaring no scripts, exactly like `alerts` and the other optional fields.
+#### Visual outputs: `hline` and `line`
+
+Besides `plot`, a script can return a list of `visuals`. Pro does not draw them as indicator figures; it draws them into one private overlay group per script (`__pro_pine_visual:<token>`, `lock: true`):
+
+- `hline(price[, title])` becomes a dashed level in `#9AA4B2` with its title at the left end. `price` must be a finite number that does not change across bars; `na` and a per-bar value are both refused.
+- `line` is created by `line.new(x1, y1, x2, y2)`, moved by `line.set_xy1`/`line.set_xy2` and removed by `line.delete`; a run reports only the segments still alive when it ends, drawn as solid lines in the same colour. `x` is a `bar_index` (equal to Core's `dataIndex`), may be negative and may lead the current bar by at most 500; `y` must be a finite price. One run may hold at most 64 lines, and the 65th fails the whole run with `E_RESOURCE_LIMIT` instead of being silently dropped. Note that a top-level `line.new` runs once per bar, so a long chart really can reach that limit — use `var` or a condition.
+- Every successful calculation rebuilds the whole layer: a replaced source, a removed script or a failed calculation leaves nothing behind, and a failed run has no half-filled `visuals`.
+- The layer is derived, not user-owned: it never appears in `getDrawingObjects()`, `exportDrawingObjects()` or `exportWorkspace().overlays`, and a private-group overlay forged into a workspace is dropped on import. Colour, width and line style are fixed and not editable; lines do not take part in price-axis auto-scaling, so an endpoint outside the candle range is simply off-screen.
+
+Workspace stores the declarations (including the source text) in the `pineScripts` field. The source is user-exported configuration data; Pro never writes it to logs, events or screenshots. An import validates the field as a whole first and returns `false` before removing indicators/overlays or stopping a replay when any script is invalid. A legacy `pineLikeScripts` (v1) field is rewritten into v6 declarations once; a script with no equivalent keeps its source and surfaces as an `error` status instead of disappearing.
 
 ### Script status panel
 
-The chart container holds one read-only script status panel: it renders nothing while no declaration exists, and otherwise lists one row per declaration, in `pineLikeScripts` order, showing the `id` and `loading`, `ready` or `error`. It is run feedback, not a second legend: script names, colours and visibility stay with the Core legend on the Canvas, and the panel neither duplicates nor covers it, nor adds colours or persisted fields.
+The chart container holds one read-only script status panel: it renders nothing while no declaration exists, and otherwise lists one row per declaration, in declaration order, showing the `id` and `loading`, `ready` or `error`. It is run feedback, not a second legend: script names, colours and visibility stay with the Core legend on the Canvas, and the panel neither duplicates nor covers it, nor adds colours or persisted fields.
 
-The panel only reads the serializable results of `getPineLikeScripts()` and `getPineLikeScriptStatuses()`, so it cannot show a worker, a promise, an AST, a bar or a stack. The status API is a polling contract, so the panel re-reads the whole status list on a fixed interval (250 ms) while scripts exist and stops when they are all removed or the chart is destroyed; a state can therefore lag by at most one interval. A host that needs immediate notification rather than UI feedback needs a separately reviewed subscription API, which this version does not add.
+The panel only reads the serializable results of `getPineScripts()` and `getPineScriptStatuses()`, so it cannot show a worker, a promise, an AST, a bar or a stack. The status API is a polling contract, so the panel re-reads the whole status list on a fixed interval (250 ms) while scripts exist and stops when they are all removed or the chart is destroyed; a state can therefore lag by at most one interval. A host that needs immediate notification rather than UI feedback needs a separately reviewed subscription API, which this version does not add.
 
-An error row shows only the stable error code and the line/column when one exists (for example `E_UNAVAILABLE` or `E_DECLARATION_PARSE 2:7`), never the script text, a title, an AST or any bar data. The panel is a `pointer-events: none` overlay, so it cannot swallow a chart drag, wheel or click. It is absent from the Workspace, from `getConvertPictureUrl()` images and from every event, because the export path is Canvas only. The panel has no per-script visibility switch: the only write entry point remains the atomic whole-list replacement in `setPineLikeScripts()`.
+An error row shows only the stable error code and the line/column when one exists (for example `E_UNAVAILABLE` or `E_DECLARATION_PARSE 2:7`), never the script text, a title, an AST or any bar data. The panel is a `pointer-events: none` overlay, so it cannot swallow a chart drag, wheel or click. It is absent from the Workspace, from `getConvertPictureUrl()` images and from every event, because the export path is Canvas only. The panel has no per-script visibility switch: the only write entry point remains the atomic whole-list replacement in `setPineScripts()`.
 
 ### setStructureEvents(events) / getStructureEvents() / onStructureEventClick(callback)
 ```typescript

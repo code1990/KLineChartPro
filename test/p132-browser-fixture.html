@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * P13.2a.4 production-build fixture: a script's `line` objects reach the chart.
+   *
+   * The interpreter's goldens already pin the snapshot values; this page is the
+   * end-to-end half they cannot see. It drives the real production bundles and a
+   * real Worker through the whole lifecycle a host will put them through:
+   * create, move, delete, the 64/65 quota, a resize, a data replacement, a source
+   * replacement, an error that has to clear the layer, Workspace/drawing/export
+   * isolation (including a forged workspace that tries to smuggle a private
+   * overlay back in), and destroy/rebuild with Worker recycling.
+   *
+   * Two things make the assertions honest rather than decorative:
+   *
+   *   - the overlay list is read back from the chart instance Pro created, so a
+   *     segment is checked by its two `{ dataIndex, value }` points and not by
+   *     "some pixels changed";
+   *   - the bar array is generated relative to `Date.now()`, so the datafeed can
+   *     answer by `[from, to]` like a real one. That is what makes repeated
+   *     loads idempotent — a feed that returns its whole history on every call
+   *     makes Core append it twice and silently moves `bar_index`.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  const core = await import('/KLineChart/dist/index.esm.js')
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  const MINUTE = 60000
+  const LAST = Math.floor(Date.now() / MINUTE) * MINUTE
+  const makeData = (count, base, step) => Array.from({ length: count }, (_, index) => {
+    const close = base + 6 * Math.sin(2 * Math.PI * index / 12) + step * index
+    return {
+      timestamp: LAST - (count - 1 - index) * MINUTE,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+  const DATA = { P132: makeData(160, 100, 0.15), P132B: makeData(90, 200, -0.2) }
+
+  // Answers by range, like a real datafeed: a repeated request returns the same
+  // bars instead of appending a second copy.
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async (symbol, period, from, to) => {
+      const all = DATA[symbol?.ticker] ?? []
+      if (!Number.isFinite(from) || !Number.isFinite(to)) return all.map(bar => ({ ...bar }))
+      return all.filter(bar => bar.timestamp >= from && bar.timestamp <= to).map(bar => ({ ...bar }))
+    },
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  const SEGMENT = '//@version=6\nindicator("segment")\nvar l = line.new(0, 100, 1, 101)\nline.set_xy2(l, bar_index, close)\nplot(close)\n'
+  const SETTERS = '//@version=6\nindicator("setters")\nif bar_index == 0\n    l = line.new(0, 100, 10, 110)\n    line.set_xy1(l, 5, 105)\n    line.set_xy2(l, 25, 125)\nplot(close)\n'
+  const DELETED = '//@version=6\nindicator("deleted")\nif bar_index == 0\n    a = line.new(0, 100, 10, 110)\n    b = line.new(20, 120, 30, 130)\n    line.delete(a)\nplot(close)\n'
+  const LEVEL = '//@version=6\nindicator("level")\nhline(122, title="upper")\nplot(close)\n'
+  const PLAIN = '//@version=6\nindicator("plain")\nplot(close)\n'
+  const BAD_COORDINATE = '//@version=6\nindicator("bad")\nif bar_index == 0\n    line.new(1.5, 100, 10, 110)\nplot(close)\n'
+  const manyLines = count => '//@version=6\nindicator("many")\nif bar_index == 0\n' +
+    Array.from({ length: count }, (_, index) => `    line.new(${index}, ${100 + index}, ${index}, ${110 + index})`).join('\n') +
+    '\nplot(close)\n'
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 250))
+
+  const makePro = (scripts, symbol = 'P132') => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: symbol, name: `Pine v6 ${symbol}`, pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    pineScripts: scripts
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  const waitFor = async (predicate, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      if (predicate()) return true
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return false
+  }
+
+  /**
+   * Every overlay the chart currently holds, read back from the instance Pro built.
+   *
+   * Pro initializes Core on its own inner element, not on the container it was
+   * handed, so the element is found by the attribute Core sets on it. Re-using
+   * the instance through `init()` is the only read-only path to `getOverlays()`:
+   * Pro deliberately exposes no chart accessor, and this page is a harness, not
+   * product code.
+   */
+  const overlays = () => {
+    const dom = document.querySelector('[k-line-chart-id]')
+    if (dom === null) return []
+    const chart = core.init(dom)
+    return chart === null ? [] : chart.getOverlays()
+  }
+  const privateOverlays = () => overlays().filter(overlay => String(overlay.groupId ?? '').startsWith('__pro_pine_visual:'))
+  const lineOverlays = () => privateOverlays().filter(overlay => overlay.name === '__pro_pine_line')
+  const levelOverlays = () => privateOverlays().filter(overlay => overlay.name === '__pro_pine_hline')
+  /** Endpoints of one overlay as `[dataIndex, value]` pairs, in point order. */
+  const pointsOf = overlay => (overlay?.points ?? []).map(point => [point.dataIndex, point.value])
+  const samePoints = (left, right) => JSON.stringify(left) === JSON.stringify(right)
+
+  /** Pixels of the neutral script ink (#9AA4B2), the colour both visuals use. */
+  const scriptInk = () => {
+    let count = 0
+    for (const canvas of document.querySelectorAll('canvas')) {
+      const context = canvas.getContext('2d')
+      if (context === null) continue
+      let data
+      try { data = context.getImageData(0, 0, canvas.width, canvas.height).data } catch { continue }
+      for (let index = 0; index < data.length; index += 4) {
+        if (Math.abs(data[index] - 0x9a) <= 6 && Math.abs(data[index + 1] - 0xa4) <= 6 && Math.abs(data[index + 2] - 0xb2) <= 6) count += 1
+      }
+    }
+    return count
+  }
+
+  // 0) A script without visuals gives the baseline the line has to beat.
+  let pro = makePro([{ id: 'plain', languageVersion: 6, source: PLAIN, visible: true }])
+  await settle()
+  await waitReady(pro)
+  await settle()
+  const baseline = scriptInk()
+  expect(privateOverlays().length === 0, 'a script without visuals draws no private overlay', privateOverlays().length)
+
+  // 1) Create: the segment reaches the chart with the snapshot's two endpoints.
+  pro.setPineScripts([{ id: 'segment', languageVersion: 6, source: SEGMENT, visible: true }])
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the segment script reaches ready', JSON.stringify(statuses))
+  const lastIndex = DATA.P132.length - 1
+  const lastClose = DATA.P132[lastIndex].close
+  const createdPoints = [[0, 100], [lastIndex, lastClose]]
+  const drew = await waitFor(() => samePoints(pointsOf(lineOverlays()[0]), createdPoints))
+  expect(drew && lineOverlays().length === 1, 'one segment overlay with the snapshot endpoints', JSON.stringify(lineOverlays().map(pointsOf)))
+  expect(String(lineOverlays()[0]?.styles?.line?.style) === 'solid', 'the segment is drawn solid', JSON.stringify(lineOverlays()[0]?.styles?.line))
+
+  await settle()
+  const segmentInk = scriptInk()
+  expect(segmentInk > baseline + 60, 'the segment reaches the canvas', `${baseline} baseline / ${segmentInk} with the segment`)
+
+  // 2) Update: both setters rewrite one endpoint each, in place.
+  pro.setPineScripts([{ id: 'segment', languageVersion: 6, source: SETTERS, visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  const movedPoints = [[5, 105], [25, 125]]
+  const moved = await waitFor(() => samePoints(pointsOf(lineOverlays()[0]), movedPoints))
+  expect(statuses[0]?.state === 'ready' && moved && lineOverlays().length === 1, 'set_xy1/set_xy2 move the endpoints', JSON.stringify(lineOverlays().map(pointsOf)))
+
+  // 3) Delete: the survivor is renumbered from 0, so the snapshot stays compact.
+  pro.setPineScripts([{ id: 'deleted', languageVersion: 6, source: DELETED, visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  const survivorPoints = [[20, 120], [30, 130]]
+  const survived = await waitFor(() => lineOverlays().length === 1 && samePoints(pointsOf(lineOverlays()[0]), survivorPoints))
+  expect(statuses[0]?.state === 'ready' && survived, 'a deleted line leaves no gap', JSON.stringify(lineOverlays().map(pointsOf)))
+
+  // 4) Coexistence: a level and a segment live in two groups, one per script.
+  pro.setPineScripts([
+    { id: 'level', languageVersion: 6, source: LEVEL, visible: true },
+    { id: 'segment', languageVersion: 6, source: SEGMENT, visible: true }
+  ])
+  await settle()
+  statuses = await waitReady(pro)
+  const coexisted = await waitFor(() => levelOverlays().length === 1 && lineOverlays().length === 1)
+  expect(statuses.every(status => status.state === 'ready') && coexisted, 'a level and a segment coexist', JSON.stringify(privateOverlays().map(overlay => overlay.name)))
+  const groups = new Set(privateOverlays().map(overlay => overlay.groupId))
+  expect(groups.size === 2, 'each script owns its own private group', JSON.stringify([...groups]))
+  expect(levelOverlays()[0]?.points?.length === 1 && levelOverlays()[0].points[0].value === 122, 'the level keeps its price', JSON.stringify(pointsOf(levelOverlays()[0])))
+
+  // 5) Removing one script must not remove the other script's layer.
+  pro.setPineScripts([{ id: 'level', languageVersion: 6, source: LEVEL, visible: true }])
+  await settle()
+  await waitReady(pro)
+  const levelOnly = await waitFor(() => lineOverlays().length === 0 && levelOverlays().length === 1)
+  expect(levelOnly, 'removing the segment script keeps the level', JSON.stringify(privateOverlays().map(overlay => overlay.name)))
+
+  // 6) Quota: 64 lines are accepted, the 65th fails the whole run.
+  pro.setPineScripts([{ id: 'many', languageVersion: 6, source: manyLines(64), visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  const filled = await waitFor(() => lineOverlays().length === 64)
+  expect(statuses[0]?.state === 'ready' && filled, '64 lines are accepted', `${lineOverlays().length} overlays / ${JSON.stringify(statuses[0])}`)
+  expect(samePoints(pointsOf(lineOverlays()[0]), [[0, 100], [0, 110]]) && samePoints(pointsOf(lineOverlays()[63]), [[63, 163], [63, 173]]), 'the 64 lines keep their snapshot order', JSON.stringify([pointsOf(lineOverlays()[0]), pointsOf(lineOverlays()[63])]))
+
+  pro.setPineScripts([{ id: 'many', languageVersion: 6, source: manyLines(65), visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error' && statuses[0]?.code === 'E_RESOURCE_LIMIT', 'the 65th line is refused', JSON.stringify(statuses[0]))
+  const emptied = await waitFor(() => privateOverlays().length === 0)
+  expect(emptied, 'a refused run leaves no partial layer', JSON.stringify(privateOverlays().length))
+
+  // 7) Resize: points are values, so nothing has to be re-measured or renumbered.
+  pro.setPineScripts([{ id: 'segment', languageVersion: 6, source: SEGMENT, visible: true }])
+  await settle()
+  await waitReady(pro)
+  await waitFor(() => lineOverlays().length === 1)
+  const beforeResize = pointsOf(lineOverlays()[0])
+  const chart = document.querySelector('#chart')
+  chart.style.width = '640px'
+  window.dispatchEvent(new Event('resize'))
+  await settle()
+  expect(samePoints(pointsOf(lineOverlays()[0]), beforeResize), 'a resize keeps the endpoints', JSON.stringify([beforeResize, pointsOf(lineOverlays()[0])]))
+  expect(scriptInk() > baseline + 60, 'a resize keeps the segment on the canvas', `${scriptInk()} pixels`)
+
+  // 8) Isolation: not a drawing, not an exported overlay, not in the Workspace.
+  const drawings = pro.getDrawingObjects()
+  expect(drawings.length === 0, 'a segment is not a drawing object', JSON.stringify(drawings))
+  const exportedDrawings = pro.exportDrawingObjects()
+  expect(exportedDrawings.length === 0, 'a segment is not exported as a drawing', JSON.stringify(exportedDrawings))
+  const workspace = pro.exportWorkspace()
+  const leaked = (workspace.overlays ?? []).filter(overlay => String(overlay.groupId ?? '').startsWith('__pro_pine_visual'))
+  expect(leaked.length === 0, 'a segment stays out of the Workspace overlay list', JSON.stringify(leaked))
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the declaration is what the Workspace carries', JSON.stringify(workspace.pineScripts))
+
+  // 9) A forged workspace cannot smuggle a private overlay back in.
+  const forged = JSON.parse(JSON.stringify(workspace))
+  forged.overlays.push({
+    name: '__pro_pine_line',
+    groupId: '__pro_pine_visual:forged',
+    paneId: 'candle_pane',
+    points: [{ dataIndex: 0, value: 100 }, { dataIndex: 10, value: 110 }],
+    visible: true,
+    lock: true
+  })
+  const imported = pro.importWorkspace(forged)
+  await settle()
+  await waitReady(pro)
+  const forgedGone = await waitFor(() => !privateOverlays().some(overlay => String(overlay.groupId).includes('forged')))
+  expect(imported && forgedGone, 'a forged private overlay is dropped on import', JSON.stringify(privateOverlays().map(overlay => overlay.groupId)))
+  const reExported = pro.exportWorkspace()
+  expect((reExported.overlays ?? []).filter(overlay => String(overlay.groupId ?? '').startsWith('__pro_pine_visual')).length === 0, 'the forged overlay is not exported back', JSON.stringify(reExported.overlays))
+
+  // 10) Data replacement: the snapshot follows the new bar array, not a cache.
+  pro.setSymbol({ ticker: 'P132B', name: 'Pine v6 P132B', pricePrecision: 2, volumePrecision: 0 })
+  await settle()
+  statuses = await waitReady(pro)
+  const replacedPoints = [[0, 100], [DATA.P132B.length - 1, DATA.P132B[DATA.P132B.length - 1].close]]
+  const replaced = await waitFor(() => samePoints(pointsOf(lineOverlays()[0]), replacedPoints))
+  expect(statuses[0]?.state === 'ready' && replaced, 'a data replacement re-anchors the segment', JSON.stringify(lineOverlays().map(pointsOf)))
+
+  // 11) Source replacement without lines removes the layer instead of leaving it.
+  pro.setPineScripts([{ id: 'segment', languageVersion: 6, source: PLAIN, visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  const cleared = await waitFor(() => privateOverlays().length === 0)
+  expect(statuses[0]?.state === 'ready' && cleared, 'the layer is gone with the source', JSON.stringify(privateOverlays().length))
+  await settle()
+  expect(scriptInk() <= baseline + 20, 'nothing is left on the canvas', `${scriptInk()} pixels vs ${baseline} baseline`)
+
+  // 12) A coordinate the interpreter refuses becomes an error status, not a line.
+  pro.setPineScripts([{ id: 'bad', languageVersion: 6, source: BAD_COORDINATE, visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error' && statuses[0]?.code === 'E_LINE_COORDINATE', 'a fractional bar index is refused', JSON.stringify(statuses[0]))
+  await settle()
+  expect(privateOverlays().length === 0 && scriptInk() <= baseline + 20, 'a refused line draws nothing', `${privateOverlays().length} overlays / ${scriptInk()} pixels`)
+
+  // 13) destroy/rebuild: every worker is terminated, a rebuilt chart draws again.
+  pro.setPineScripts([{ id: 'segment', languageVersion: 6, source: SEGMENT, visible: true }])
+  await settle()
+  await waitReady(pro)
+  await waitFor(() => lineOverlays().length === 1)
+  pro.destroy()
+  pro = null
+  await settle()
+  expect(terminated.length === created.length, 'every worker is terminated on destroy', `${created.length} created / ${terminated.length} terminated`)
+
+  pro = makePro([{ id: 'segment', languageVersion: 6, source: SEGMENT, visible: true }])
+  await settle()
+  statuses = await waitReady(pro)
+  const rebuilt = await waitFor(() => lineOverlays().length === 1 && samePoints(pointsOf(lineOverlays()[0]), [[0, 100], [DATA.P132.length - 1, DATA.P132[DATA.P132.length - 1].close]]))
+  expect(statuses[0]?.state === 'ready' && rebuilt, 'a rebuilt chart draws the segment again', JSON.stringify(lineOverlays().map(pointsOf)))
+  // Left alive on purpose: the acceptance screenshot is taken after the last
+  // check, and a destroyed chart would leave nothing to look at.
+
+  window.__p132 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    // Ink samples, so the acceptance record can state what "reaches the canvas"
+    // actually measured instead of only that it passed.
+    ink: { baseline, segment: segmentInk },
+    created: created.length,
+    terminated: terminated.length,
+    errors
+  }
+  document.title = window.__p132.passed === window.__p132.total && errors.length === 0 ? 'P13.2 OK' : 'P13.2 FAILED'
+</script>
+</body>
+</html>

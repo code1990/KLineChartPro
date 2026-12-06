@@ -20,7 +20,7 @@ new KLineChartPro(
     datafeed: Datafeed;
     structureEvents?: StructureEvent[];
     mtfScanResults?: MtfScanResult[];
-    pineLikeScripts?: PineLikeScriptDeclaration[];
+    pineScripts?: PineScriptDeclaration[];
   }
 ) => KLineChartPro
 ```
@@ -39,7 +39,7 @@ new KLineChartPro(
 + `subIndicators` 副图指标
 + `structureEvents` 宿主提供的 BoS/ChoCH 结构事实；整体校验，任一事件非法时构造函数抛错。详见 `setStructureEvents`。
 + `mtfScanResults` 宿主已完成的多周期扫描结果；整体校验，任一行非法时构造函数抛错。详见 `setMtfScanResults`。
-+ `pineLikeScripts` 宿主导入的受限 v1 指标脚本声明；整体校验，任一脚本非法时构造函数抛错。详见 `setPineLikeScripts`。
++ `pineScripts` 宿主提供的 Pine v6 指标脚本声明；整体校验，任一脚本非法时构造函数抛错。详见 `setPineScripts`。
 + `datafeed` 行情数据源。切换 `symbol`/`period`、触发内部数据重置的公开操作或 `destroy()` 时 Pro 会先调用 `unsubscribe()`；此后数据源再通过旧回调推送的 bar（包括迟到的一次）会被忽略，既不写入当前图表也不评估告警，因此无需额外的取消令牌。
 + `exportIndicatorTemplates()` 导出当前已存在指标的模板列表。模板仅包含名称、计算参数、可见状态和主图/副图位置，可直接 JSON 序列化。
 + `applyIndicatorTemplate(template)` 将模板应用到当前图表中同名、同位置的已存在指标；成功返回 `true`，指标不存在或模板无效时返回 `false`。
@@ -171,38 +171,46 @@ if (drawing) {
 
 读取或设置核心实际存在的指定 Y 轴。`AxisPriceScale` 包含稳定的 `paneId`、`axisId` 和同一组 mode/inverted/locked 字段；不存在的目标返回 `false` 且不会修改其他轴。Workspace 会保存这些轴状态；旧 Workspace 仍只恢复主图价格轴。
 
-### setPineLikeScripts(declarations) / getPineLikeScripts() / getPineLikeScriptStatuses()
+### setPineScripts(declarations) / getPineScripts() / getPineScriptStatuses()
 ```typescript
-(declarations: PineLikeScriptDeclaration[]) => boolean
-() => PineLikeScriptDeclaration[]
-() => PineLikeScriptStatus[]
+(declarations: PineScriptDeclaration[]) => boolean
+() => PineScriptDeclaration[]
+() => PineScriptStatus[]
 ```
 
-声明宿主提供的受限 v1 指标脚本。`PineLikeScriptDeclaration` 是纯 JSON 的 `{ id, languageVersion: 1, source, visible }`。它不是 Pine Script 兼容层，也不是脚本编辑器：`source` 只接受固定三段式（`indicator("标题"[, overlay = <boolean>])`、`<常量> = <正整数>`、`plot(sma|ema|rsi(close, <常量>))`），没有变量、表达式、条件、循环、历史索引、多输出或副图。
+声明宿主提供的 Pine v6 指标脚本。`PineScriptDeclaration` 是纯 JSON 的 `{ id, languageVersion: 6, source, visible }`，`source` 是 v6 源文本，由解释器在 Worker 内解析并逐 bar 执行。可用的语法与函数以 `pine-script-ts` 的白名单为准；未支持的写法在解析或执行期变成诊断，不做降级，也不回退主线程。
 
-- 限制：最多 8 条；`id` 为 1–64 位 `A-Z a-z 0-9 _ -` 且不可重复；`source` 不超过 8 KiB（UTF-8 字节）；`languageVersion` 只接受 `1`。
-- 原子替换：没有单项追加 API。`setPineLikeScripts` 先整体校验，成功才替换全部脚本并返回 `true`；任一脚本非法时返回 `false`，图表、Worker 和状态都不变。
+- 限制：最多 4 条；`id` 为 1–64 位 `A-Z a-z 0-9 _ -` 且不可重复；`source` 不超过 16 KiB（UTF-8 字节）；`languageVersion` 只接受 `6`。单次计算最多 2 000 根 bar、128 条语句、32 个 `plot`，墙钟预算 1 秒；任一超限都只让该脚本变成 `error`。
+- 原子替换：没有单项追加 API。`setPineScripts` 先整体校验，成功才替换全部脚本并返回 `true`；任一脚本非法时返回 `false`，图表、Worker 和状态都不变。
 - 注册键：内部注册名由固定前缀、语言版本、`id` 和 `source` 的内容指纹组成，图例显示 `Pine: <标题>`。同一 `id` 换源码会得到新的注册键，旧线不会被新脚本复用。
-- 执行：每个图表实例独占一个 module Worker。主线程只做校验、冻结 AST 和取 `close`，Worker 重新校验后执行内置 `sma`/`ema`/`rsi`；不 `eval`、不回退主线程。单次计算上限 50,000 根 bar，超出、Worker 不可用、消息非法、运行错误或超过 2 秒都会返回与 bar 等长的空点并记录状态。
-- 脚本指标不是用户指标：没有 Pro 提示栏按钮，不进入 `exportIndicatorTemplates()` 或 Workspace 的 `indicators`，也不支持样式编辑；它们完全由声明决定生命周期。
-- `getPineLikeScriptStatuses()` 返回可序列化状态 `{ id, state: 'ready' | 'loading' | 'error', code?, line?, column? }`，不暴露 Worker、Promise、AST、bar 或堆栈。执行期失败只让对应脚本变成 `error` 与空线，其它脚本和普通指标继续工作。
+- 执行：每个图表实例、每个脚本各一个 module Worker，不共享、不 `eval`；请求按代次作废，迟到的结果不会画到新状态上。脚本指标不是用户指标：没有 Pro 提示栏按钮，不进入 `exportIndicatorTemplates()` 或 Workspace 的 `indicators`，也不支持样式编辑。
+- `getPineScriptStatuses()` 返回可序列化状态 `{ id, state: 'ready' | 'loading' | 'error', code?, message?, line?, column? }`，不暴露 Worker、Promise、AST、bar 或堆栈。一个脚本失败只影响它自己。
 
 ```ts
-chart.setPineLikeScripts([
-  { id: 'fast', languageVersion: 1, source: 'indicator("EMA 9", overlay = true)\nlength = 9\nplot(ema(close, length))\n', visible: true }
+chart.setPineScripts([
+  { id: 'fast', languageVersion: 6, source: '//@version=6\nindicator("EMA 9")\nplot(ta.ema(close, 9))\n', visible: true }
 ])
-chart.getPineLikeScriptStatuses() // [{ id: 'fast', state: 'ready' }]
+chart.getPineScriptStatuses() // [{ id: 'fast', state: 'ready' }]
 ```
 
-Workspace 通过 `pineLikeScripts` 字段保存这些声明（含源文本）。源文本属于用户主动导出的配置数据，Pro 不会把它写进日志、事件或截图。导入时先整体校验该字段，任一脚本非法即在删除指标/覆盖物或停止回放之前返回 `false`；旧 Workspace 没有该字段时按“没有脚本”处理，与 `alerts` 等字段一致。
+#### 视觉输出：`hline` 与 `line`
+
+除 `plot` 之外，脚本还能返回一组 `visuals`。Pro 不把它们画成指标 figure，而是画进每个脚本一条的私有 overlay 组（`__pro_pine_visual:<token>`，`lock: true`）：
+
+- `hline(price[, title])` 画成一条虚线价位，颜色 `#9AA4B2`，标题画在线的左上角。`price` 必须是跨 bar 不变的有限数字；`na` 和逐 bar 变化都被拒绝。
+- `line` 由 `line.new(x1, y1, x2, y2)` 创建、`line.set_xy1`/`line.set_xy2` 移动、`line.delete` 删除，run 结束时只输出仍存活的线段快照，画成同色实线。`x` 是 `bar_index`（等于 Core 的 `dataIndex`），可负，最多超前当前 bar 500 根；`y` 必须是有限价格。一次 run 最多 64 条存活线，第 65 条让整次 run 失败（`E_RESOURCE_LIMIT`）而不是静默丢弃。注意顶层 `line.new` 每根 bar 都会执行一次，长图上确实会撞到这个上限，需要 `var` 或条件守卫。
+- 每次成功计算都整层重建：源码换掉、脚本被移除或计算失败时，上一层不留残影；失败的结果也没有半份 `visuals`。
+- 这一层是派生物，不是用户绘图：它不出现在 `getDrawingObjects()`、`exportDrawingObjects()` 或 `exportWorkspace().overlays` 里，导入 Workspace 时伪造的私有组覆盖物同样会被丢弃。颜色、线宽与线型目前固定且不可编辑；线也不参与价格轴自动缩放，落在 K 线区间之外的端点只是看不见。
+
+Workspace 通过 `pineScripts` 字段保存这些声明（含源文本）。源文本属于用户主动导出的配置数据，Pro 不会把它写进日志、事件或截图。导入时先整体校验该字段，任一脚本非法即在删除指标/覆盖物或停止回放之前返回 `false`；旧 Workspace 的 `pineLikeScripts`（v1）字段会被一次性改写为 v6 声明，没有等价写法的脚本保留原文并以 `error` 状态呈现，不会静默消失。
 
 ### 脚本状态面板
 
-图表容器内有一个只读的脚本状态面板：没有任何声明时不渲染；有声明时按 `pineLikeScripts` 的声明顺序逐行显示 `id` 与 `loading`、`ready` 或 `error`。它是运行反馈，不是第二套图例：脚本线的名称、颜色与显隐仍由核心图例（Canvas）负责，面板不复制、不覆盖，也不新增颜色或持久化字段。
+图表容器内有一个只读的脚本状态面板：没有任何声明时不渲染；有声明时按声明顺序逐行显示 `id` 与 `loading`、`ready` 或 `error`。它是运行反馈，不是第二套图例：脚本线的名称、颜色与显隐仍由核心图例（Canvas）负责，面板不复制、不覆盖，也不新增颜色或持久化字段。
 
-面板只读取 `getPineLikeScripts()` 和 `getPineLikeScriptStatuses()` 的可序列化返回值，因此不可能显示 Worker、Promise、AST、bar 或堆栈。状态 API 目前是轮询模型，面板在有脚本时以固定间隔（250 毫秒）回读一次完整状态列表，并在脚本被全部移除或图表销毁时停止；因此状态最多滞后一个间隔。宿主若需要即时通知而不是界面反馈，应另行评审公开订阅 API，本版不提供。
+面板只读取 `getPineScripts()` 和 `getPineScriptStatuses()` 的可序列化返回值，因此不可能显示 Worker、Promise、AST、bar 或堆栈。状态 API 目前是轮询模型，面板在有脚本时以固定间隔（250 毫秒）回读一次完整状态列表，并在脚本被全部移除或图表销毁时停止；因此状态最多滞后一个间隔。宿主若需要即时通知而不是界面反馈，应另行评审公开订阅 API，本版不提供。
 
-错误行只显示稳定错误码与已有的行/列位置（例如 `E_UNAVAILABLE`、`E_DECLARATION_PARSE 2:7`），不显示脚本文本、标题、AST 或任何 bar 数据。面板是 `pointer-events: none` 的浮层，不会拦截图表的拖动、滚轮或点击。它也不进入 Workspace、`getConvertPictureUrl()` 导出的图片或任何事件，因为导出只包含 Canvas。面板不提供单条脚本的显隐开关：唯一写入入口仍是完整列表原子替换的 `setPineLikeScripts()`。
+错误行只显示稳定错误码与已有的行/列位置（例如 `E_UNAVAILABLE`、`E_DECLARATION_PARSE 2:7`），不显示脚本文本、标题、AST 或任何 bar 数据。面板是 `pointer-events: none` 的浮层，不会拦截图表的拖动、滚轮或点击。它也不进入 Workspace、`getConvertPictureUrl()` 导出的图片或任何事件，因为导出只包含 Canvas。面板不提供单条脚本的显隐开关：唯一写入入口仍是完整列表原子替换的 `setPineScripts()`。
 
 ### setStructureEvents(events) / getStructureEvents() / onStructureEventClick(callback)
 ```typescript
