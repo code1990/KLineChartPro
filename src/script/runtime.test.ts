@@ -444,6 +444,29 @@ const segment = (x1: number, y1: number, x2: number, y2: number, index = 0): Pin
     expect(h.announced.at(-1)?.visuals).toEqual([anchorOf(2, 101, 'latest')])
   })
 
+  test('a read keeps the getter values on the plot channel and adds no anchor', async () => {
+    // I17.9: `label.get_x`/`get_y`/`get_text` are reads, so their results arrive as
+    // ordinary plot series — the label list is exactly the anchors that exist. A
+    // consumer that fed a plot back into the layer, or that expected a read to
+    // register an anchor, would end up with one more label than the script made.
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({
+      ...(resultOf([[100, 106, 106]], ['from label'], [anchorOf(2, 106, 'entry read', 0)]) as object),
+      id: h.workers[0].last.id
+    })
+    const points = await pending
+
+    // The plot the getter drove reaches the chart through `plot0`, one point per
+    // bar, exactly like any other series.
+    expect(points).toEqual([{ plot0: 100 }, { plot0: 106 }, { plot0: 106 }])
+    // And the layer holds the anchor alone: the read is not a fourth visual, not a
+    // second entry and not a second copy of the same one.
+    expect(h.runtime.getVisuals('a')).toEqual([anchorOf(2, 106, 'entry read', 0)])
+    expect(h.announced.at(-1)?.visuals).toEqual([anchorOf(2, 106, 'entry read', 0)])
+  })
+
   test('a label with an empty string, a fractional bar or an extra field is refused', async () => {
     const malformed: unknown[][] = [
       [anchorOf(0, 1, '')],

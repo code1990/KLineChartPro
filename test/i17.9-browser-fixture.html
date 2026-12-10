@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I17.9 production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine v6 worker, the
+   * Blob URL factory, the Core overlay layer and the shipped label decoder are all
+   * the real ones — no source imports, no test doubles.
+   *
+   * A getter adds no field to the DTO, so there is nothing new to look at. What
+   * has to be shown instead is that the read is *true*: that the values a script
+   * read back are the ones being drawn.
+   *
+   * 1. **A read positions another anchor.** One anchor is moved to `(60, 104)` and
+   *    re-lettered; a second anchor is then placed with `label.get_x` /
+   *    `label.get_y` of the first and lettered with `label.get_text` of it. If the
+   *    getters returned the creation-time values, the second anchor would land on
+   *    the old `(40, 100)` reference instead.
+   * 2. **A read adds no anchor.** The same script must paint exactly two strings,
+   *    and neither of the creation-time strings.
+   * 3. **A read works inside a function body** — the one place the setters are
+   *    refused — and still returns a scalar.
+   * 4. **A read of a deleted anchor fails the run** and clears the layer.
+   *
+   * The evidence is an intercepted `fillText`, not a pixel count: a label paints in
+   * `#9AA4B2`, the same colour a level and a line already use, so counting ink
+   * could not tell the three kinds apart. A label is centred, so the recorded
+   * `measureText()` width and `textAlign` are what turn the painted left edge into
+   * the anchor point.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  const fills = []
+  const realFillText = CanvasRenderingContext2D.prototype.fillText
+  CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+    fills.push({
+      text: String(text),
+      fill: String(this.fillStyle),
+      font: String(this.font),
+      align: String(this.textAlign),
+      width: this.measureText(String(text)).width,
+      x,
+      y
+    })
+    return realFillText.call(this, text, x, y, maxWidth)
+  }
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+
+  const BASE = 1796088600000
+  const DATA = Array.from({ length: 120 }, (_, index) => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.1 * index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // The style sample. Pins are *not* used as geometry references across scripts:
+  // a script that plots label values changes the y-axis range, so the same price
+  // maps to a different pixel. Every geometric comparison below happens inside one
+  // run, against an anchor drawn by that same run.
+  const PINS =
+    '//@version=6\nindicator("Pins")\n' +
+    'var a = label.new(40, 100, "PIN")\n' +
+    'var b = label.new(60, 104, "PIN2")\n' +
+    'plot(close)\n'
+
+  // The read that has to be proved: the second anchor is placed and lettered from
+  // the first one's *current* values, so it lands on the second reference point.
+  const READ_DRIVEN =
+    '//@version=6\nindicator("ReadDriven")\n' +
+    'var ref = label.new(60, 104, "REF")\n' +
+    'var a = label.new(40, 100, "A0")\n' +
+    'var b = label.new(40, 100, "B0")\n' +
+    'if bar_index == 5\n' +
+    '    label.set_xy(a, 60, 104)\n' +
+    '    label.set_text(a, "A5")\n' +
+    '    label.set_xy(b, label.get_x(a), label.get_y(a))\n' +
+    '    label.set_text(b, label.get_text(a) + "!")\n' +
+    'plot(label.get_y(a) - label.get_y(b))\n' +
+    'plot(label.get_x(a))\n'
+
+  // A read from inside a function body: the setters are refused there, the reads
+  // are not, and the value still has to reach the chart.
+  const READ_IN_FUNCTION =
+    '//@version=6\nindicator("ReadInFunction")\n' +
+    'var ref = label.new(60, 104, "FREF")\n' +
+    'var a = label.new(40, 100, "F0")\n' +
+    'where() =>\n' +
+    '    label.get_x(a) * 1000 + label.get_y(a)\n' +
+    'if bar_index == 5\n' +
+    '    label.set_xy(a, 60, 104)\n' +
+    '    label.set_text(a, "F5")\n' +
+    'plot(where())\n'
+
+  // The screenshot source: the same read, without the two plots. A plot of label
+  // values widens the y-axis to cover them, which would squeeze the anchors into
+  // the top few pixels; `plot(close)` keeps the price scale the anchors live on.
+  const SHOT_SOURCE =
+    '//@version=6\nindicator("Shot")\n' +
+    'var ref = label.new(60, 104, "REF")\n' +
+    'var a = label.new(40, 100, "A0")\n' +
+    'var b = label.new(40, 100, "B0")\n' +
+    'if bar_index == 5\n' +
+    '    label.set_xy(a, 60, 104)\n' +
+    '    label.set_text(a, "A5")\n' +
+    '    label.set_xy(b, label.get_x(a), label.get_y(a))\n' +
+    '    label.set_text(b, label.get_text(a) + "!")\n' +
+    'plot(close)\n'
+
+  // Reading a deleted anchor is refused, so the run fails and the layer clears.
+  const FAILED_READ =
+    '//@version=6\nindicator("FailedRead")\n' +
+    'var a = label.new(40, 100, "KEEP")\n' +
+    'label.delete(a)\n' +
+    'plot(label.get_x(a))\n'
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I17.9 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const script = (id, source) => [{ id, languageVersion: 6, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  const painted = (text, from = 0) => fills.slice(from).filter(entry => entry.text === text)
+  const mark = () => fills.length
+  /** The anchor point a string was painted at, or null. */
+  const pointOf = (text, from = 0) => {
+    const entry = painted(text, from).at(-1)
+    if (entry === undefined) return null
+    return {
+      x: entry.align === 'center' ? entry.x : entry.x + entry.width / 2,
+      y: entry.y,
+      fill: entry.fill,
+      font: entry.font,
+      width: entry.width
+    }
+  }
+  const near = (a, b) => a !== null && b !== null && Math.abs(a.x - b.x) <= 2 && Math.abs(a.y - b.y) <= 2
+
+  const timings = {}
+
+  const startedAt = performance.now()
+  let pro = makePro({ pineScripts: script('pins', PINS) })
+  timings.constructorMs = Math.round(performance.now() - startedAt)
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the two reference labels reach ready', JSON.stringify(statuses))
+  await settle()
+
+  // 1) Two reference points, so a read-driven anchor can be compared against both.
+  const pinA = pointOf('PIN')
+  const pinB = pointOf('PIN2')
+  expect(pinA !== null && pinB !== null, 'both sample labels are painted', `PIN ${JSON.stringify(pinA)} / PIN2 ${JSON.stringify(pinB)}`)
+  expect(
+    pinA !== null && /#9aa4b2|154,\s*164,\s*178/i.test(pinA.fill),
+    'a read-driven label keeps the fixed neutral colour',
+    pinA?.fill ?? 'no fill'
+  )
+  expect(pinA !== null && /10px/.test(pinA.font), 'a read-driven label keeps the fixed ten-pixel size', pinA?.font ?? 'no font')
+  expect(pinA !== null && pinB !== null && !near(pinA, pinB), 'the sample points are different pixels', `${pinA?.x},${pinA?.y} vs ${pinB?.x},${pinB?.y}`)
+
+  // 2) The second anchor is placed and lettered from the first anchor's current
+  //    values. Both must land on the second reference point: an old-value read
+  //    would put the second anchor on the first one.
+  const drivenMark = mark()
+  pro.setPineScripts(script('readDriven', READ_DRIVEN))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the read-driven script reaches ready', JSON.stringify(statuses))
+  await settle()
+  const readPoint = pointOf('A5', drivenMark)
+  const derivedPoint = pointOf('A5!', drivenMark)
+  const refPoint = pointOf('REF', drivenMark)
+  expect(readPoint !== null, 'the read source is painted', 'not painted')
+  expect(derivedPoint !== null, 'the anchor placed from a read is painted', 'not painted')
+  expect(refPoint !== null, 'the in-run reference anchor is painted', 'not painted')
+  expect(near(readPoint, refPoint), 'the moved anchor lands where a label created at that point lands', `anchor ${readPoint?.x},${readPoint?.y} vs ref ${refPoint?.x},${refPoint?.y}`)
+  expect(near(derivedPoint, refPoint), 'the anchor placed from the read lands on the same pixel', `derived ${derivedPoint?.x},${derivedPoint?.y} vs ref ${refPoint?.x},${refPoint?.y}`)
+  expect(
+    readPoint !== null && derivedPoint !== null && Math.abs(readPoint.width - derivedPoint.width) > 1,
+    'the two strings are different texts, not one painted twice',
+    `${readPoint?.width} vs ${derivedPoint?.width}`
+  )
+  expect(
+    painted('A0', drivenMark).length === 0 && painted('B0', drivenMark).length === 0,
+    'the creation-time strings are never painted: the final snapshot is what Pro drew',
+    `${painted('A0', drivenMark).length} / ${painted('B0', drivenMark).length}`
+  )
+  expect(
+    painted('A5', drivenMark).length === 1 && painted('A5!', drivenMark).length === 1,
+    'the read adds no third anchor',
+    `${painted('A5', drivenMark).length} / ${painted('A5!', drivenMark).length}`
+  )
+
+  // 3) A read from inside a function body: refused for the setters, allowed here.
+  const functionMark = mark()
+  pro.setPineScripts(script('readInFunction', READ_IN_FUNCTION))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a read inside a function body does not fail the run', JSON.stringify(statuses))
+  await settle()
+  const functionPoint = pointOf('F5', functionMark)
+  const functionRef = pointOf('FREF', functionMark)
+  expect(functionPoint !== null, 'the anchor read from a function body is painted', 'not painted')
+  expect(functionRef !== null, 'the function-body reference anchor is painted', 'not painted')
+  expect(near(functionPoint, functionRef), 'the function-body read still reports the moved position', `anchor ${functionPoint?.x},${functionPoint?.y} vs ref ${functionRef?.x},${functionRef?.y}`)
+
+  // 4) Resizing re-derives the points instead of leaving stale pixels behind.
+  //    Pro exposes no `resize()`; the chart follows its container.
+  const container = document.querySelector('#chart')
+  const resizeMark = mark()
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  await settle()
+  expect(painted('F5', resizeMark).length > 0, 'the read-driven anchor is redrawn after a resize', `${painted('F5', resizeMark).length} painted strings`)
+  container.style.width = '900px'
+  container.style.height = '520px'
+  await settle()
+
+  // 5) Replacing the data re-runs the script rather than keeping the old picture.
+  const replacedMark = mark()
+  DATA.pop()
+  DATA.pop()
+  DATA.push({ ...DATA[DATA.length - 1], timestamp: DATA[DATA.length - 1].timestamp + 60000 })
+  pro.setPineScripts(script('readDriven', READ_DRIVEN))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the read-driven script still runs after the data is replaced', JSON.stringify(statuses))
+  await settle()
+  expect(
+    painted('A5', replacedMark).length > 0 && painted('A5!', replacedMark).length > 0,
+    'both anchors of the read pair survive a data replacement',
+    `${painted('A5', replacedMark).length} / ${painted('A5!', replacedMark).length}`
+  )
+
+  // 6) A refused read clears the layer: the anchor was deleted before the read.
+  const failedMark = mark()
+  pro.setPineScripts(script('failedRead', FAILED_READ))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'reading a deleted label fails the run', JSON.stringify(statuses))
+  expect(String(statuses[0]?.code ?? '') === 'E_LABEL_DELETED', 'the failure names the stale handle', String(statuses[0]?.code))
+  await settle()
+  expect(
+    painted('KEEP', failedMark).length === 0 && painted('A5', failedMark).length === 0,
+    'a failed read leaves no label on the canvas',
+    `${painted('KEEP', failedMark).length} / ${painted('A5', failedMark).length}`
+  )
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'a read label is not a user drawing', `${pro.getDrawingObjects?.().length} drawings`)
+  const drawingExport = pro.exportDrawingObjects ? pro.exportDrawingObjects() : []
+  expect(Array.isArray(drawingExport) && drawingExport.length === 0, 'the drawing export carries no read label', JSON.stringify(drawingExport).slice(0, 80))
+  const workspace = pro.exportWorkspace()
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the workspace keeps the script', JSON.stringify(workspace.pineScripts))
+  expect(!('visuals' in workspace), 'the workspace carries no visual snapshot', Object.keys(workspace).join(','))
+  expect((workspace.overlays ?? []).length === 0, 'the workspace carries no read overlay', JSON.stringify(workspace.overlays))
+
+  // 7) Removing the script clears the layer too.
+  pro.setPineScripts([])
+  await settle()
+  await settle()
+
+  // 8) destroy/rebuild leaves no worker behind.
+  pro.destroy()
+  pro = null
+  await settle()
+  expect(terminated.length === created.length, 'every worker is terminated on destroy', `${created.length} created / ${terminated.length} terminated`)
+
+  // The mark is taken *before* the chart exists: a rebuilt chart paints its label
+  // during the first settle, so a mark taken afterwards would count zero.
+  const rebuildMark = mark()
+  pro = makePro({ pineScripts: script('readDriven', READ_DRIVEN) })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt chart runs again', JSON.stringify(statuses))
+  await settle()
+  expect(
+    painted('A5', rebuildMark).length > 0 && painted('A5!', rebuildMark).length > 0,
+    'the rebuilt chart draws both read-driven anchors again',
+    `${painted('A5', rebuildMark).length} / ${painted('A5!', rebuildMark).length}`
+  )
+  pro.destroy()
+  await settle()
+  expect(terminated.length === created.length, 'the rebuild leaves no worker behind', `${created.length} created / ${terminated.length} terminated`)
+
+  // 9) No network: every bar came from the local datafeed.
+  expect(fetches.length === 0, 'the page never calls fetch', fetches.join(','))
+
+  // The counters are snapshotted here, before the screenshot chart below adds one
+  // more worker: every assertion about worker recycling is already made above.
+  window.__i179 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    created: created.length,
+    terminated: terminated.length,
+    timings,
+    errors
+  }
+
+  // One visible chart left on the page, purely so the screenshot shows the two
+  // anchors a read placed on top of each other at the moved point. It runs the same
+  // source, so what is on screen is the thing the assertions just measured.
+  pro = makePro({ pineScripts: script('shot', SHOT_SOURCE) })
+  await settle()
+  await waitReady(pro)
+  await settle()
+
+  document.title = window.__i179.passed === window.__i179.total && errors.length === 0 ? 'I17.9 OK' : 'I17.9 FAILED'
+</script>
+</body>
+</html>

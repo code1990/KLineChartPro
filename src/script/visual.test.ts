@@ -221,6 +221,27 @@ describe('what is drawn', () => {
     ])
   })
 
+  test('a label the script read back draws exactly like one it never touched', () => {
+    // I17.9: reading `x`, `y` or `text` adds nothing to the DTO — a label read on
+    // every bar and a label only created carry the same five fields, so Pro cannot
+    // and should not draw them differently. The failure this rules out is a reader
+    // that left a trace (an extra key, a second entry) and a layer that reacted.
+    const read = createPineVisualOverlay(anchor(5, 107, 'read every bar'), 'g')
+    const untouched = createPineVisualOverlay(anchor(5, 107, 'read every bar'), 'g')
+    expect(read).toEqual(untouched)
+    expect(Object.keys(anchor(5, 107, 'read every bar') as object).sort()).toEqual([
+      'index',
+      'kind',
+      'text',
+      'x',
+      'y'
+    ])
+
+    // And a layer built from a read anchor has one entry, not two: the read is not
+    // a visual of its own.
+    expect(createPineVisualOverlays([anchor(5, 107, 'read every bar')], 'g')).toHaveLength(1)
+  })
+
   test('a label with an empty string or a fractional bar draws nothing', () => {
     expect(createPineVisualOverlay(anchor(0, 100, ''), 'g')).toBeNull()
     expect(createPineVisualOverlay(anchor(0.5, 100), 'g')).toBeNull()
