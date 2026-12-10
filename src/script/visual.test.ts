@@ -189,6 +189,38 @@ describe('what is drawn', () => {
     expect(updated?.name).toBe(PINE_VISUAL_LABEL_OVERLAY_NAME)
   })
 
+  test('two anchors copied from one creation point stay two overlays', () => {
+    // I17.8: `label.copy` hands over a second entry with the same `x`, `y` and
+    // text. The only thing telling the two apart is `index`, so a consumer that
+    // keyed its layer by the drawn values would paint one label where the script
+    // asked for two — a mistake no single-anchor test could notice.
+    const copies = createPineVisualOverlays([anchor(0, 100, 'entry', 0), anchor(0, 100, 'entry', 1)], 'g')
+    expect(copies).toHaveLength(2)
+    expect(copies.map(overlay => overlay.extendData)).toEqual([
+      { label: 'entry', index: 0 },
+      { label: 'entry', index: 1 }
+    ])
+    expect(copies[0]?.points).toEqual([{ dataIndex: 0, value: 100 }])
+    expect(copies[1]?.points).toEqual([{ dataIndex: 0, value: 100 }])
+    expect(copies[0]?.name).toBe(copies[1]?.name)
+    expect(copies[0]?.groupId).toBe(copies[1]?.groupId)
+
+    // And once they diverge, each entry keeps its own values: the copy is a
+    // snapshot, not a second view of the source.
+    const diverged = createPineVisualOverlays(
+      [anchor(0, 100, 'entry', 0), anchor(2, 103, 'copy moved', 1)],
+      'g'
+    )
+    expect(diverged.map(overlay => overlay.points)).toEqual([
+      [{ dataIndex: 0, value: 100 }],
+      [{ dataIndex: 2, value: 103 }]
+    ])
+    expect(diverged.map(overlay => overlay.extendData)).toEqual([
+      { label: 'entry', index: 0 },
+      { label: 'copy moved', index: 1 }
+    ])
+  })
+
   test('a label with an empty string or a fractional bar draws nothing', () => {
     expect(createPineVisualOverlay(anchor(0, 100, ''), 'g')).toBeNull()
     expect(createPineVisualOverlay(anchor(0.5, 100), 'g')).toBeNull()

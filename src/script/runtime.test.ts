@@ -402,6 +402,22 @@ const segment = (x1: number, y1: number, x2: number, y2: number, index = 0): Pin
     ])
   })
 
+  test('two identical anchors are kept as two, not collapsed into one', async () => {
+    // I17.8: a copy and its source are indistinguishable in the DTO except for
+    // `index`. A layer that de-duplicated by value would still look right in every
+    // single-anchor test and would lose one anchor here.
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({
+      ...(resultOf([[1, 2, 3]], ['avg'], [anchorOf(0, 100, 'entry', 0), anchorOf(0, 100, 'entry', 1)]) as object),
+      id: h.workers[0].last.id
+    })
+    await pending
+    expect(h.announced[0]?.visuals).toEqual([anchorOf(0, 100, 'entry', 0), anchorOf(0, 100, 'entry', 1)])
+    expect(h.runtime.getVisuals('a')).toEqual([anchorOf(0, 100, 'entry', 0), anchorOf(0, 100, 'entry', 1)])
+  })
+
   test('a second run replaces an updated label instead of merging with the first', async () => {
     // I17.7: an update has no new field, so the only thing that can go wrong here
     // is a layer that keeps the previous values — by index, by text or by never
