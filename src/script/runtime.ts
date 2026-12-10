@@ -196,6 +196,7 @@ function emptyPoints (length: number): PineScriptPoint[] {
 
 /** The exact own keys each visual kind may carry. */
 const HLINE_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'price', 'title'])
+const LABEL_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'text', 'x', 'y'])
 const LINE_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'x1', 'x2', 'y1', 'y2'])
 
 /** Whether a record carries exactly `keys` as its own enumerable keys. */
@@ -615,6 +616,19 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
         if (typeof title !== 'string') return null
         if (!(price === null || (typeof price === 'number' && Number.isFinite(price)))) return null
         visuals.push({ kind: 'hline', index, title, price: price ?? null })
+        continue
+      }
+      if (kind === 'label') {
+        if (!hasOnlyKeys(raw, LABEL_VISUAL_KEYS)) return null
+        const x = raw['x']
+        const y = raw['y']
+        const text = raw['text']
+        // The same two gates a line gets, plus the text rule: an anchor with an
+        // empty string is a drawing with nothing to draw.
+        if (typeof x !== 'number' || !Number.isSafeInteger(x)) return null
+        if (typeof y !== 'number' || !Number.isFinite(y)) return null
+        if (typeof text !== 'string' || text.length === 0) return null
+        visuals.push({ kind: 'label', index, x, y, text })
         continue
       }
       if (kind === 'line') {

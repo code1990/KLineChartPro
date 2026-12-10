@@ -36,14 +36,32 @@ export const PINE_VISUAL_OVERLAY_NAME = '__pro_pine_hline'
 export const PINE_VISUAL_LINE_OVERLAY_NAME = '__pro_pine_line'
 
 /**
+ * Private overlay name of a text anchor.
+ *
+ * A third template rather than a variant of either drawing: a label has one
+ * point, no line and no level, and its figure is `text` rather than `line`. One
+ * template asking "which of the three am I" on every frame would make `totalStep`
+ * mean three things at once.
+ */
+export const PINE_VISUAL_LABEL_OVERLAY_NAME = '__pro_pine_label'
+
+/**
  * One neutral colour for every level. Deliberately outside
  * `PINE_SCRIPT_PLOT_COLORS`: a level is not a series, and it must not look like
  * one when a script plots a value that happens to sit on it.
  */
 export const PINE_VISUAL_HLINE_COLOR = '#9AA4B2'
 
-/** Group id of one script's level layer. */
-export function pineVisualGroupId (token: string): string {
+/**
+ * How far above its own point a text anchor is drawn, in pixels.
+ *
+ * A constant, not a style input: the reference's `style`/`size`/`textalign`
+ * arguments are outside this build, and a per-label offset would be a number the
+ * consumer invented rather than one the script asked for.
+ */
+export const PINE_VISUAL_LABEL_OFFSET = 4
+
+/** Group id of one script's level layer. */export function pineVisualGroupId (token: string): string {
   return `${PINE_VISUAL_GROUP_PREFIX}:${token}`
 }
 
@@ -154,8 +172,45 @@ export const PINE_VISUAL_LINE_TEMPLATE: OverlayTemplate = {
   }
 }
 
-let registered = false
+/**
+ * The text-anchor template.
+ *
+ * One point in, one `text` figure out. The figure is drawn in pixel space like
+ * the core's own text figure, so the offset above the anchor is a constant here
+ * rather than a value the interpreter could ask for: this build has no
+ * `textalign`/`size`/`color` argument, and a fixed offset is what keeps a label
+ * off the bar it belongs to without measuring anything on resize.
+ *
+ * Exported for the unit tests, for the same reason as the other two templates.
+ */
+export const PINE_VISUAL_LABEL_TEMPLATE: OverlayTemplate = {
+  name: PINE_VISUAL_LABEL_OVERLAY_NAME,
+  // One point, so two steps — the same `points + 1` the level template uses. A
+  // step count of one would leave the overlay waiting for a coordinate it already
+  // has, and `createPointFigures` would never be asked to draw.
+  totalStep: 2,
+  lock: true,
+  createPointFigures: ({ coordinates, overlay }) => {
+    const point = coordinates[0]
+    if (typeof point?.x !== 'number' || typeof point.y !== 'number') return []
+    const text = (overlay.extendData as PineVisualOverlayData | undefined)?.label
+    if (typeof text !== 'string' || text.length === 0) return []
+    return [
+      {
+        type: 'text',
+        attrs: {
+          x: point.x,
+          y: point.y - PINE_VISUAL_LABEL_OFFSET,
+          text,
+          align: 'center',
+          baseline: 'bottom'
+        }
+      }
+    ]
+  }
+}
 
+let registered = false
 /**
  * Registers the private template on the `klinecharts` module Pro itself uses.
  *
@@ -167,6 +222,7 @@ export function registerPineVisualOverlay (): void {
   if (registered) return
   registerOverlay(PINE_VISUAL_HLINE_TEMPLATE)
   registerOverlay(PINE_VISUAL_LINE_TEMPLATE)
+  registerOverlay(PINE_VISUAL_LABEL_TEMPLATE)
   registered = true
 }
 
@@ -217,6 +273,28 @@ export function createPineVisualLineStyles (): DeepPartial<OverlayStyle> {
 }
 
 /**
+ * Styles of one text anchor.
+ *
+ * The same neutral colour the other two kinds use, ten-pixel text and no padding:
+ * the anchor is a mark on the chart, not a badge, so it must not look like a
+ * label the host drew. Everything here is fixed; the interpreter exposes no
+ * style argument for a label.
+ */
+export function createPineVisualLabelStyles (): DeepPartial<OverlayStyle> {
+  return {
+    text: {
+      color: PINE_VISUAL_HLINE_COLOR,
+      size: 10,
+      backgroundColor: 'transparent',
+      paddingLeft: 0,
+      paddingRight: 0,
+      paddingTop: 0,
+      paddingBottom: 0
+    }
+  } as DeepPartial<OverlayStyle>
+}
+
+/**
  * One overlay per level, or `null` when there is nothing to draw.
  *
  * A level with `price: null` is a run that had no bars, so the argument was never
@@ -237,23 +315,46 @@ export function createPineVisualOverlay (visual: PineScriptVisual, groupId: stri
       extendData: { label: visual.title, index: visual.index }
     }
   }
-  if (visual.kind !== 'line') return null
-  // The runtime already refuses a fractional bar index and a non-finite price,
-  // so this is the second gate, not the first: a payload that got past it would
-  // make Core draw a segment at a coordinate no bar has.
-  if (!Number.isSafeInteger(visual.x1) || !Number.isSafeInteger(visual.x2)) return null
-  if (!Number.isFinite(visual.y1) || !Number.isFinite(visual.y2)) return null
-  return {
-    name: PINE_VISUAL_LINE_OVERLAY_NAME,
-    groupId,
-    paneId: 'candle_pane',
-    lock: true,
-    points: [
-      { dataIndex: visual.x1, value: visual.y1 },
-      { dataIndex: visual.x2, value: visual.y2 }
-    ],
-    styles: createPineVisualLineStyles()
+  if (visual.kind === 'label') {
+    // The runtime refuses a fractional bar index, a non-finite price and an empty
+    // string, so this is the second gate. A payload that got past it would draw
+    // text at a coordinate no bar has, or an anchor with nothing to say.
+    if (!Number.isSafeInteger(visual.x)) return null
+    if (!Number.isFinite(visual.y)) return null
+    if (typeof visual.text !== 'string' || visual.text.length === 0) return null
+    return {
+      name: PINE_VISUAL_LABEL_OVERLAY_NAME,
+      groupId,
+      paneId: 'candle_pane',
+      lock: true,
+      points: [{ dataIndex: visual.x, value: visual.y }],
+      styles: createPineVisualLabelStyles(),
+      extendData: { label: visual.text, index: visual.index }
+    }
   }
+  if (visual.kind === 'line') {
+    // The runtime already refuses a fractional bar index and a non-finite price,
+    // so this is the second gate, not the first: a payload that got past it would
+    // make Core draw a segment at a coordinate no bar has.
+    if (!Number.isSafeInteger(visual.x1) || !Number.isSafeInteger(visual.x2)) return null
+    if (!Number.isFinite(visual.y1) || !Number.isFinite(visual.y2)) return null
+    return {
+      name: PINE_VISUAL_LINE_OVERLAY_NAME,
+      groupId,
+      paneId: 'candle_pane',
+      lock: true,
+      points: [
+        { dataIndex: visual.x1, value: visual.y1 },
+        { dataIndex: visual.x2, value: visual.y2 }
+      ],
+      styles: createPineVisualLineStyles()
+    }
+  }
+  // A kind this build does not know is a protocol error, not a drawing to skip.
+  // `readVisuals` already refuses it, so reaching here means the mirror and the
+  // decoder disagree — a state that should fail loudly instead of leaving a
+  // chart that is quietly missing whatever the tag meant.
+  throw new Error(`unknown pine script visual kind: ${String((visual as { kind?: unknown }).kind)}`)
 }
 
 /**

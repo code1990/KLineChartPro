@@ -12,9 +12,13 @@ import {
   PINE_VISUAL_GROUP_PREFIX,
   PINE_VISUAL_HLINE_COLOR,
   PINE_VISUAL_HLINE_TEMPLATE,
+  PINE_VISUAL_LABEL_OFFSET,
+  PINE_VISUAL_LABEL_OVERLAY_NAME,
+  PINE_VISUAL_LABEL_TEMPLATE,
   PINE_VISUAL_LINE_OVERLAY_NAME,
   PINE_VISUAL_LINE_TEMPLATE,
   PINE_VISUAL_OVERLAY_NAME,
+  createPineVisualLabelStyles,
   createPineVisualLineStyles,
   createPineVisualOverlay,
   createPineVisualOverlays,
@@ -30,6 +34,14 @@ const level = (price: number | null, index = 0, title = 'level'): PineScriptVisu
   index,
   title,
   price
+})
+
+const anchor = (x: number, y: number, text = 'entry', index = 0): PineScriptVisual => ({
+  kind: 'label',
+  index,
+  x,
+  y,
+  text
 })
 
 const segment = (x1: number, y1: number, x2: number, y2: number, index = 0): PineScriptVisual => ({
@@ -148,9 +160,60 @@ describe('what is drawn', () => {
     expect(createPineVisualOverlay(level(Number.NaN), 'g')).toBeNull()
   })
 
-  test('an unknown kind draws nothing', () => {
+  test('an unknown kind is refused, not skipped', () => {
+    // `readVisuals` already rejects an unknown tag, so reaching this function
+    // with one means the mirror and the decoder disagree. Drawing nothing would
+    // hide that behind a chart that is quietly missing a visual.
     const foreign = { kind: 'fill', index: 0, title: 'a', price: 1 } as unknown as PineScriptVisual
-    expect(createPineVisualOverlay(foreign, 'g')).toBeNull()
+    expect(() => createPineVisualOverlay(foreign, 'g')).toThrow(/unknown pine script visual kind: fill/)
+  })
+
+  test('a label becomes one point at its bar and price', () => {
+    const overlay = createPineVisualOverlay(anchor(2, 101), 'g')
+    expect(overlay?.name).toBe(PINE_VISUAL_LABEL_OVERLAY_NAME)
+    expect(overlay?.points).toEqual([{ dataIndex: 2, value: 101 }])
+    expect(overlay?.extendData).toEqual({ label: 'entry', index: 0 })
+  })
+
+  test('a label with an empty string or a fractional bar draws nothing', () => {
+    expect(createPineVisualOverlay(anchor(0, 100, ''), 'g')).toBeNull()
+    expect(createPineVisualOverlay(anchor(0.5, 100), 'g')).toBeNull()
+    expect(createPineVisualOverlay(anchor(0, Number.NaN), 'g')).toBeNull()
+  })
+
+  test('the label template draws text above its point, never a line', () => {
+    expect(PINE_VISUAL_LABEL_TEMPLATE.totalStep).toBe(2)
+    const figures = PINE_VISUAL_LABEL_TEMPLATE.createPointFigures?.({
+      overlay: { extendData: { label: 'entry', index: 0 } },
+      coordinates: [{ x: 40, y: 80 }]
+    } as never) as Array<{ type: string, attrs: { x: number, y: number, text: string, align: string, baseline: string } }>
+    expect(figures).toHaveLength(1)
+    expect(figures[0]?.type).toBe('text')
+    expect(figures[0]?.attrs).toMatchObject({
+      x: 40,
+      y: 80 - PINE_VISUAL_LABEL_OFFSET,
+      text: 'entry',
+      align: 'center',
+      baseline: 'bottom'
+    })
+  })
+
+  test('the label style is the same neutral colour as the other two kinds', () => {
+    const styles = createPineVisualLabelStyles()
+    expect(styles.text).toMatchObject({ color: PINE_VISUAL_HLINE_COLOR, size: 10 })
+  })
+
+  test('three kinds coexist in one layer, in interpreter order', () => {
+    const overlays = createPineVisualOverlays(
+      [level(50, 0, 'level'), segment(0, 100, 1, 101, 1), anchor(2, 102, 'entry', 2)],
+      'g'
+    )
+    expect(overlays.map(overlay => overlay.name)).toEqual([
+      PINE_VISUAL_OVERLAY_NAME,
+      PINE_VISUAL_LINE_OVERLAY_NAME,
+      PINE_VISUAL_LABEL_OVERLAY_NAME
+    ])
+    expect(overlays.every(overlay => overlay.groupId === pineVisualGroupId('g'))).toBe(true)
   })
 
   test('the style is fixed: dashed, one pixel, one neutral colour', () => {

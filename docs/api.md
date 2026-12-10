@@ -195,12 +195,13 @@ chart.setPineScripts([
 chart.getPineScriptStatuses() // [{ id: 'fast', state: 'ready' }]
 ```
 
-#### 视觉输出：`hline` 与 `line`
+#### 视觉输出：`hline`、`line` 与 `label`
 
 除 `plot` 之外，脚本还能返回一组 `visuals`。Pro 不把它们画成指标 figure，而是画进每个脚本一条的私有 overlay 组（`__pro_pine_visual:<token>`，`lock: true`）：
 
 - `hline(price[, title])` 画成一条虚线价位，颜色 `#9AA4B2`，标题画在线的左上角。`price` 必须是跨 bar 不变的有限数字；`na` 和逐 bar 变化都被拒绝。
 - `line` 由 `line.new(x1, y1, x2, y2)` 创建、`line.set_xy1`/`line.set_xy2` 移动、`line.delete` 删除，run 结束时只输出仍存活的线段快照，画成同色实线。`x` 是 `bar_index`（等于 Core 的 `dataIndex`），可负，最多超前当前 bar 500 根；`y` 必须是有限价格。一次 run 最多 64 条存活线，第 65 条让整次 run 失败（`E_RESOURCE_LIMIT`）而不是静默丢弃。注意顶层 `line.new` 每根 bar 都会执行一次，长图上确实会撞到这个上限，需要 `var` 或条件守卫。
+- `label` 由 `label.new(x, y, text)` 创建、`label.delete(id)` 删除，run 结束时只输出仍存活的文字锚点快照，画成同色实线之外的第三种私有 overlay（`__pro_pine_label`）：一个点在 K 线之上 4 像素处显示文本，居中、底部对齐、字号 10、颜色同 `#9AA4B2`。`x` 是 `bar_index`（等于 Core 的 `dataIndex`），可负，最多超前当前 bar 500 根；`y` 必须是有限价格；`text` 必须是非空字符串——空串会让整次 run 失败（`E_LABEL_TEXT`），因为它看不见却仍占一个槽位。一次 run 最多 64 个存活 label，与 64 条线的上限互不挪用；重复 `label.delete` 是幂等的 no-op。Pro 不自动避让、不重排边缘、不裁剪文本，也不把文本当 HTML/Markdown 解析。
 - 每次成功计算都整层重建：源码换掉、脚本被移除或计算失败时，上一层不留残影；失败的结果也没有半份 `visuals`。
 - 这一层是派生物，不是用户绘图：它不出现在 `getDrawingObjects()`、`exportDrawingObjects()` 或 `exportWorkspace().overlays` 里，导入 Workspace 时伪造的私有组覆盖物同样会被丢弃。颜色、线宽与线型目前固定且不可编辑；线也不参与价格轴自动缩放，落在 K 线区间之外的端点只是看不见。
 

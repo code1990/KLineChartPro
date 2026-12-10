@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I17.6 production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine v6 worker, the
+   * Blob URL factory, the Core overlay layer and the new `label` decoder are all
+   * the shipped ones — no source imports, no test doubles.
+   *
+   * The evidence is an intercepted `fillText`, not a pixel count. A label paints
+   * in `#9AA4B2`, the same colour a level and a line already use, so counting ink
+   * could not tell the three kinds apart; recording the text, the fill colour and
+   * the font of every string the chart actually paints can.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  // Every string the chart paints, with the colour and font it used. Installed
+  // before the bundle loads so the first frame is seen too.
+  const fills = []
+  const realFillText = CanvasRenderingContext2D.prototype.fillText
+  CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+    fills.push({ text: String(text), fill: String(this.fillStyle), font: String(this.font), x, y })
+    return realFillText.call(this, text, x, y, maxWidth)
+  }
+
+  // Any fetch after this point is a network dependency the page must not have.
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+
+  const BASE = 1796088600000
+  const DATA = Array.from({ length: 120 }, (_, index) => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.1 * index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // One anchor, created once by `var`: a top-level creation runs on every bar and
+  // would reach the 64-label budget before the chart was half drawn.
+  const LABEL_ONLY = '//@version=6\nindicator("Label")\nvar a = label.new(4, 103, "ENTRY SIGNAL")\nplot(close)\n'
+
+  // All three kinds in one run: a level, a segment and two anchors, one deleted.
+  const ALL_KINDS =
+    '//@version=6\nindicator("All")\n' +
+    'hline(120, title="level")\n' +
+    'var l = line.new(0, 96, 8, 108)\n' +
+    'var a = label.new(2, 101, "entry")\n' +
+    'var b = label.new(9, 105, "exit")\n' +
+    'if bar_index == 3\n' +
+    '    label.delete(b)\n' +
+    'plot(close)\n'
+
+  // A label with an empty string: the runtime refuses it, so the layer must clear.
+  const EMPTY_TEXT = '//@version=6\nindicator("Empty")\nlabel.new(1, 100, "")\nplot(close)\n'
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I17.6 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  /** How many times a string was painted since `from`. */
+  const painted = (text, from = 0) => fills.slice(from).filter(entry => entry.text === text)
+  const mark = () => fills.length
+
+  const timings = {}
+
+  // 1) One label, no other visual: the text reaches the canvas.
+  const startedAt = performance.now()
+  let pro = makePro({ pineScripts: [{ id: 'label', languageVersion: 6, source: LABEL_ONLY, visible: true }] })
+  timings.constructorMs = Math.round(performance.now() - startedAt)
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'a label script reaches ready', JSON.stringify(statuses))
+  await settle()
+
+  const labelFills = painted('ENTRY SIGNAL')
+  expect(labelFills.length > 0, 'the label text reaches the canvas', `${labelFills.length} painted strings`)
+  expect(
+    // Chrome reports the fixed colour as `#9aa4b2`; the rgb triple is accepted too
+    // so the assertion is about the colour, not about how a browser spells it.
+    labelFills.some(entry => /#9aa4b2|154,\s*164,\s*178/i.test(entry.fill)),
+    'the text uses the fixed neutral colour',
+    labelFills.map(entry => entry.fill).join(' | ') || 'no fill'
+  )
+  expect(
+    labelFills.some(entry => /10px/.test(entry.font)),
+    'the text uses the fixed ten-pixel size',
+    labelFills.map(entry => entry.font).join(' | ')
+  )
+
+  // 2) The layer is derived: no user drawing, no exported overlay, nothing extra
+  //    in the workspace. The source text is configuration and is exported on
+  //    purpose; the drawn result is not.
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'the label is not a user drawing', `${pro.getDrawingObjects?.().length} drawings`)
+  const drawingExport = pro.exportDrawingObjects ? pro.exportDrawingObjects() : []
+  expect(Array.isArray(drawingExport) && drawingExport.length === 0, 'the drawing export has no label', JSON.stringify(drawingExport).slice(0, 80))
+  const workspace = pro.exportWorkspace()
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the workspace keeps the script', JSON.stringify(workspace.pineScripts))
+  expect(!('visuals' in workspace), 'the workspace carries no visual snapshot', Object.keys(workspace).join(','))
+  expect((workspace.overlays ?? []).length === 0, 'the workspace carries no overlay', JSON.stringify(workspace.overlays))
+
+  // 3) A resize re-derives the points instead of leaving stale pixels behind.
+  //    Pro exposes no `resize()`; the chart follows its container, so the page
+  //    changes the container the way a host layout would.
+  const container = document.querySelector('#chart')
+  const resizeMark = mark()
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  await settle()
+  expect(
+    painted('ENTRY SIGNAL', resizeMark).length > 0,
+    'the label is redrawn after a resize',
+    `${painted('ENTRY SIGNAL', resizeMark).length} painted strings`
+  )
+  container.style.width = '900px'
+  container.style.height = '520px'
+  await settle()
+
+  // 4) All three kinds coexist in one layer, and a deleted label is gone.
+  const kindsMark = mark()
+  pro.setPineScripts([{ id: 'all', languageVersion: 6, source: ALL_KINDS, visible: true }])
+  statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the three-kind script reaches ready', JSON.stringify(statuses))
+  await settle()
+  expect(
+    painted('entry', kindsMark).length > 0,
+    'the surviving label is drawn next to the level and the line',
+    `${painted('entry', kindsMark).length} painted strings`
+  )
+  expect(painted('exit', kindsMark).length === 0, 'a deleted label is never drawn', `${painted('exit', kindsMark).length} painted strings`)
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'no kind becomes a user drawing', `${pro.getDrawingObjects?.().length} drawings`)
+
+  // 5) A refused script clears the layer: an empty label text fails the run.
+  const failedMark = mark()
+  pro.setPineScripts([{ id: 'empty', languageVersion: 6, source: EMPTY_TEXT, visible: true }])
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'an empty label text fails the run', JSON.stringify(statuses))
+  expect(String(statuses[0]?.code ?? '') === 'E_LABEL_TEXT', 'the failure names the text rule', String(statuses[0]?.code))
+  await settle()
+  expect(painted('entry', failedMark).length === 0, 'a failed run leaves no label on the canvas', `${painted('entry', failedMark).length} painted strings`)
+
+  // 6) Removing the script clears the layer too.
+  const removedMark = mark()
+  pro.setPineScripts([])
+  await settle()
+  await settle()
+  expect(painted('entry', removedMark).length === 0, 'removing the script clears the layer', `${painted('entry', removedMark).length} painted strings`)
+
+  // 7) destroy/rebuild leaves no worker behind.
+  pro.destroy()
+  pro = null
+  await settle()
+  expect(terminated.length === created.length, 'every worker is terminated on destroy', `${created.length} created / ${terminated.length} terminated`)
+
+  // The mark is taken *before* the chart exists: a rebuilt chart paints its label
+  // during the first settle, so a mark taken afterwards would count zero.
+  const rebuildMark = mark()
+  pro = makePro({ pineScripts: [{ id: 'label', languageVersion: 6, source: LABEL_ONLY, visible: true }] })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt chart runs again', JSON.stringify(statuses))
+  await settle()
+  expect(
+    painted('ENTRY SIGNAL', rebuildMark).length > 0,
+    'the rebuilt chart draws the label again',
+    `${painted('ENTRY SIGNAL', rebuildMark).length} painted strings`
+  )
+  pro.destroy()
+  await settle()
+  expect(terminated.length === created.length, 'the rebuild leaves no worker behind', `${created.length} created / ${terminated.length} terminated`)
+
+  // 8) No network: every bar came from the local datafeed.
+  expect(fetches.length === 0, 'the page never calls fetch', fetches.join(','))
+
+  window.__i176 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    created: created.length,
+    terminated: terminated.length,
+    timings,
+    errors
+  }
+  document.title = window.__i176.passed === window.__i176.total && errors.length === 0 ? 'I17.6 OK' : 'I17.6 FAILED'
+</script>
+</body>
+</html>

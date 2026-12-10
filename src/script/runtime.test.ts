@@ -323,7 +323,15 @@ describe('lifecycle', () => {
 
 describe('visual outputs', () => {
   const level = (price: number | null, index = 0, title = 'level'): PineScriptVisual => ({ kind: 'hline', index, title, price })
-  const segment = (x1: number, y1: number, x2: number, y2: number, index = 0): PineScriptVisual => ({ kind: 'line', index, x1, y1, x2, y2 })
+  const anchorOf = (x: number, y: number, text = 'entry', index = 0): PineScriptVisual => ({
+  kind: 'label',
+  index,
+  x,
+  y,
+  text
+})
+
+const segment = (x1: number, y1: number, x2: number, y2: number, index = 0): PineScriptVisual => ({ kind: 'line', index, x1, y1, x2, y2 })
 
   test('a calculation announces its levels in source order', async () => {
     const h = start()
@@ -375,6 +383,41 @@ describe('visual outputs', () => {
     // two runs: drawing a line never renumbers a level.
     expect(h.announced[0]?.visuals).toEqual([level(20), segment(0, 1, 2, 2, 1)])
     expect(h.runtime.getVisuals('a')).toEqual([level(20), segment(0, 1, 2, 2, 1)])
+  })
+
+  test('a calculation announces labels alongside the other kinds', async () => {
+    const h = start()
+    runtimes.push(h.runtime)
+    const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({
+      ...(resultOf([[1, 2, 3]], ['avg'], [level(20), segment(0, 1, 2, 2, 1), anchorOf(2, 3, 'entry', 2)]) as object),
+      id: request?.id ?? ''
+    })
+    await pending
+    expect(h.announced[0]?.visuals).toEqual([
+      level(20),
+      segment(0, 1, 2, 2, 1),
+      anchorOf(2, 3, 'entry', 2)
+    ])
+  })
+
+  test('a label with an empty string, a fractional bar or an extra field is refused', async () => {
+    const malformed: unknown[][] = [
+      [anchorOf(0, 1, '')],
+      [anchorOf(1.5, 1)],
+      [anchorOf(0, Number.NaN)],
+      [{ kind: 'label', index: 0, x: 0, y: 1 }],
+      [{ kind: 'label', index: 0, x: 0, y: 1, text: 'a', color: 'red' }]
+    ]
+    for (const visuals of malformed) {
+      const h = start()
+      runtimes.push(h.runtime)
+      const pending = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+      h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]], ['avg'], visuals) as object), id: h.workers[0].last.id })
+      await pending
+      expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
+    }
   })
 
   test('a fractional bar index, a non-finite price and a missing coordinate are refused', async () => {

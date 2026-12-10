@@ -77,7 +77,27 @@ export interface PineScriptLineVisual {
   y2: number
 }
 
-export type PineScriptVisual = PineScriptHlineVisual | PineScriptLineVisual
+export type PineScriptVisual = PineScriptHlineVisual | PineScriptLabelVisual | PineScriptLineVisual
+
+/**
+ * One text anchor that was still alive when the run ended.
+ *
+ * The third tag, and the same snapshot rule as a line: created and deleted while
+ * the bars ran, only the survivors reach the page, numbered by position with no
+ * gap. There is no id, no style and no colour: this build fixes the appearance
+ * in `visual.ts`, so a payload cannot ask for a look the consumer would ignore.
+ */
+export interface PineScriptLabelVisual {
+  kind: 'label'
+  /** Position in `visuals`; contiguous across all three kinds. */
+  index: number
+  /** Bar index the anchor sits on, so it is also the chart's `dataIndex`. */
+  x: number
+  /** Price the anchor sits at. Finite. */
+  y: number
+  /** What the script asked to show. Never empty. */
+  text: string
+}
 
 export interface PineScriptDiagnostic {
   code: string
