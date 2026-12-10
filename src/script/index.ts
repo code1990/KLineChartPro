@@ -42,6 +42,11 @@ export {
 } from './protocol'
 
 export {
+  createProbeMarketData,
+  readPineScriptMarketData
+} from './market-data'
+
+export {
   createPineScriptRuntime,
   createPineScriptTemplate
 } from './runtime'
@@ -61,6 +66,12 @@ export type {
   PineScriptWorkerRequest,
   PineScriptWorkerResponse
 } from './protocol'
+export type {
+  PineScriptMarketDataError,
+  PineScriptMarketDataErrorCode,
+  PineScriptMarketDataInput,
+  PineScriptMarketDataResult
+} from './market-data'
 export type {
   PineScriptHandle,
   PineScriptPoint,

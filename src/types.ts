@@ -26,6 +26,7 @@ import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-
 import type { StructureEvent, StructureEventClickCallback } from './structure-event'
 import type { MtfScanResult, MtfScanResultClickCallback } from './mtf-scan'
 import type { PineScriptDeclaration } from './script/declaration'
+import type { PineScriptMarketDataInput } from './script/market-data'
 import type { PineScriptStatus } from './script/runtime'
 
 export type ProCssVariables = Partial<Record<
@@ -230,6 +231,20 @@ export interface ChartProOptions {
    * returns `false`) instead of applying the valid part.
    */
   pineScripts?: PineScriptDeclaration[]
+  /**
+   * Chart-wide offline data for `request.security` in a Pine v6 script.
+   *
+   * Raw JSON, not `createMarketDataBundle()`/`readDailyBundle()` output: the
+   * contract factories add derived fields (`timeframeMs`, `barCount`, `hash`, …)
+   * that their own readers refuse on the way back in. Passing factory output is
+   * rejected at construction with `E_MARKET_DATA_RAW`.
+   *
+   * One input per chart, because one chart has one primary symbol. It is not
+   * persisted in the Workspace and not attached to any declaration: after an
+   * import the host must supply it again, or a script that calls
+   * `request.security` shows an `error` status instead of a silently empty line.
+   */
+  pineScriptMarketData?: PineScriptMarketDataInput
 }
 
 export interface ChartPro {
@@ -292,6 +307,18 @@ export interface ChartPro {
   setPineScripts(declarations: PineScriptDeclaration[]): boolean
   getPineScripts(): PineScriptDeclaration[]
   getPineScriptStatuses(): PineScriptStatus[]
+  /**
+   * Replaces the chart-wide `request.security` data, or clears it with
+   * `undefined`.
+   *
+   * Returns `false` and changes nothing when the input is invalid. A valid input
+   * re-applies the current scripts even when it equals the previous one, so a
+   * host that rebuilt its bars can refresh without tracking identity itself.
+   * Clearing makes a script that calls `request.security` fail loudly
+   * (`E_REQUEST_CONTEXT`) rather than keep a line computed from data the host
+   * no longer vouches for.
+   */
+  setPineScriptMarketData(input: PineScriptMarketDataInput | undefined): boolean
   setStructureEvents(events: StructureEvent[]): boolean
   getStructureEvents(): StructureEvent[]
   onStructureEventClick(callback: StructureEventClickCallback): () => void

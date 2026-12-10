@@ -21,6 +21,7 @@ new KLineChartPro(
     structureEvents?: StructureEvent[];
     mtfScanResults?: MtfScanResult[];
     pineScripts?: PineScriptDeclaration[];
+    pineScriptMarketData?: PineScriptMarketDataInput;
   }
 ) => KLineChartPro
 ```
@@ -40,6 +41,7 @@ new KLineChartPro(
 + `structureEvents` BoS/ChoCH structure facts supplied by the host; validated as a whole, so an invalid entry makes the constructor throw. See `setStructureEvents`.
 + `mtfScanResults` Completed multi-timeframe scan rows supplied by the host; validated as a whole, so an invalid row makes the constructor throw. See `setMtfScanResults`.
 + `pineScripts` Pine v6 indicator script declarations supplied by the host; validated as a whole, so an invalid entry makes the constructor throw. See `setPineScripts`.
++ `pineScriptMarketData` Chart-wide offline data for `request.security` (raw JSON); an invalid value makes the constructor throw. See `setPineScriptMarketData`.
 + `datafeed` Market data source. Pro calls `unsubscribe()` before a `symbol`/`period` switch, a public operation that triggers an internal data reset, or `destroy()`; any bar the source still pushes through the old callback afterwards (including a late first push) is ignored — it is neither written to the current chart nor used to evaluate alerts, so no extra cancellation token is needed.
 + `exportIndicatorTemplates()` Exports templates for the indicators currently on the chart. A template contains only the name, calculation parameters, visibility, and main/sub-pane placement, so it can be JSON serialized.
 + `applyIndicatorTemplate(template)` Applies a template to an existing indicator with the same name and placement on the current chart. It returns `true` on success and `false` if the template is invalid or the indicator does not exist.
@@ -203,6 +205,51 @@ Besides `plot`, a script can return a list of `visuals`. Pro does not draw them 
 - The layer is derived, not user-owned: it never appears in `getDrawingObjects()`, `exportDrawingObjects()` or `exportWorkspace().overlays`, and a private-group overlay forged into a workspace is dropped on import. Colour, width and line style are fixed and not editable; lines do not take part in price-axis auto-scaling, so an endpoint outside the candle range is simply off-screen.
 
 Workspace stores the declarations (including the source text) in the `pineScripts` field. The source is user-exported configuration data; Pro never writes it to logs, events or screenshots. An import validates the field as a whole first and returns `false` before removing indicators/overlays or stopping a replay when any script is invalid. A legacy `pineLikeScripts` (v1) field is rewritten into v6 declarations once; a script with no equivalent keeps its source and surfaces as an `error` status instead of disappearing.
+
+### setPineScriptMarketData(input)
+
+```typescript
+(input: PineScriptMarketDataInput | undefined) => boolean
+```
+
+Hands the chart-wide offline market data to the script worker, which is what makes `request.security(symbol, "1D", ...)` runnable. `PineScriptMarketDataInput` is `{ marketDataBundle, dailyMarketData? }`, and both are **raw JSON**: the object you would *pass to* `createMarketDataBundle()` / `readDailyBundle()`, not the object they return.
+
+- **Why raw JSON.** Those two factories add derived fields (`timeframeMs`, `barCount`, `firstTimestamp`, `lastTimestamp`, `hash`) that their own readers refuse on the way back in. A host that returns factory output fails inside the worker with `E_CONTEXT_SHAPE` / `E_DAILY_SHAPE`, far from the mistake. Pro therefore refuses it at the boundary with `E_MARKET_DATA_RAW`, names the field, and says to pass raw JSON. Pro does not strip those fields for you.
+- **What is checked.** Only whether the value can cross into a worker: the key set at every level, `schemaVersion === 1`, a non-negative safe integer `closedThrough`, non-empty `symbol`/`timeframe`, a non-empty `bars` array, and refusal of functions, symbols, cycles, class instances, `NaN`/`Infinity`, `BigInt`, sparse arrays, symbol keys and non-enumerable properties. Prices, bar times, session geometry, calendar agreement and hashes stay with the interpreter inside the worker; Pro does not restate them, because two validators drift.
+- **Atomic.** An invalid constructor argument throws before anything is mounted (`Invalid pineScriptMarketData: …`); an invalid `setPineScriptMarketData()` argument returns `false` and leaves the runtime data, the scripts, the statuses and every drawn line untouched. Passing `undefined` clears the data: a script that calls `request.security` immediately becomes `error` (`E_REQUEST_CONTEXT`) instead of keeping a line built from data the host no longer vouches for.
+- **Cloned and frozen.** A valid input is deep-copied and frozen once, at construction or set time; `-0` becomes `0` and an `undefined` property is omitted the way JSON omits it. Mutating the original object afterwards changes nothing.
+- **`primary` must match the chart's bars.** `marketDataBundle.primary` is a minute primary and must agree with the chart's symbol, period and per-bar `timestamp`; a daily or weekly chart cannot be used as a primary. When it disagrees, the interpreter refuses with `E_REQUEST_CONTEXT` and the script shows `error`; Pro does not fall back, pad bars or aggregate. After new bars, a period change or a replay that alters the bars, the host must call `setPineScriptMarketData()` again.
+- **The probe is synthetic.** Plot slots are discovered on two synthetic one-minute bars, only to learn the legend titles. That probe carries a bundle Pro builds itself, which shares no session with the real daily series, so no future value is read; the real calculation still uses the chart's bars and the host's data.
+- **Not in the Workspace.** The data is not written to `PineScriptDeclaration`, `exportWorkspace()`, events or screenshots. Importing a workspace replaces the scripts only; the host supplies the data again.
+- **Not included.** `1W`/`1M`, intraday or realtime daily bars, cross-market requests, aggregating minutes into days inside Pro, and any network or provider access.
+
+```typescript
+const chart = new KLineChartPro({
+  container: 'chart', symbol, period, datafeed,
+  pineScripts: [{
+    id: 'daily', languageVersion: 6, visible: true,
+    source: '//@version=6\nindicator("Daily close")\nplot(request.security("600000.SH", "1D", close), "d")\n'
+  }],
+  // raw JSON: the primary matches the chart bars bar for bar; the daily side joins by calendarId
+  pineScriptMarketData: {
+    marketDataBundle: {
+      schemaVersion: 1, closedThrough,
+      primary: { symbol: '600000.SH', timeframe: '1', bars },
+      contexts: []
+    },
+    dailyMarketData: {
+      primaryCalendarId, snapshot,
+      dailyBundle: {
+        schemaVersion: 1, closedThrough,
+        context: { symbol: '600000.SH', timeframe: '1D', calendarId, bars: dailyBars }
+      }
+    }
+  }
+})
+
+// call again after the chart bars change; pass undefined to clear
+chart.setPineScriptMarketData(nextInput) // false means invalid input, nothing changed
+```
 
 ### Script status panel
 

@@ -14,6 +14,7 @@ import { afterEach, describe, expect, test } from 'vitest'
 import { compilePineScriptDeclarations, type PineScriptCompiled } from './declaration'
 import { MAX_PINE_SCRIPT_BARS } from './limits'
 import { createPineScriptRuntime, createPineScriptTemplate, type PineScriptHandle, type PineScriptRuntime } from './runtime'
+import type { PineScriptMarketDataInput } from './market-data'
 import type { PineScriptVisual } from './protocol'
 
 interface PostedRequest {
@@ -21,6 +22,8 @@ interface PostedRequest {
   id: string
   source: string
   bars: Array<{ timestamp: number, close: number | null }>
+  marketDataBundle?: unknown
+  dailyMarketData?: unknown
 }
 
 class FakeWorker implements WorkerPort {
@@ -94,7 +97,7 @@ interface Harness {
   script: PineScriptCompiled
 }
 
-function harness (options: { timeoutMs?: number } = {}): Harness {
+function harness (options: { timeoutMs?: number, marketData?: PineScriptMarketDataInput | null } = {}): Harness {
   const workers: FakeWorker[] = []
   const ready: PineScriptHandle[] = []
   const announced: Array<{ id: string, visuals: PineScriptVisual[] }> = []
@@ -106,6 +109,7 @@ function harness (options: { timeoutMs?: number } = {}): Harness {
       workers.push(worker)
       return worker
     },
+    marketData: options.marketData ?? null,
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     onScriptReady: handle => { ready.push(handle) },
     onScriptVisuals: (handle, visuals) => { announced.push({ id: handle.id, visuals }) }
@@ -114,7 +118,7 @@ function harness (options: { timeoutMs?: number } = {}): Harness {
 }
 
 /** Applies the script, answers the probe and returns a chart-ready template. */
-function start (options: { timeoutMs?: number, titles?: string[] } = {}): Harness & { template: ReturnType<typeof createPineScriptTemplate>, handle: PineScriptHandle } {
+function start (options: { timeoutMs?: number, titles?: string[], marketData?: PineScriptMarketDataInput | null } = {}): Harness & { template: ReturnType<typeof createPineScriptTemplate>, handle: PineScriptHandle } {
   const h = harness(options)
   const [initial] = h.runtime.apply([h.script])
   if (initial === undefined) throw new Error('apply returned no handle')
@@ -528,5 +532,138 @@ describe('visual outputs', () => {
     await pending
     h.announced[0]?.visuals.pop()
     expect(h.runtime.getVisuals('a')).toHaveLength(1)
+  })
+})
+
+/**
+ * I17.5: the two message paths.
+ *
+ * A probe and a calculation carry the same data for different reasons. The probe
+ * needs a bundle whose primary matches its own two bars — the host's bundle does
+ * not, and sending it makes every `request.security` script fail to appear at
+ * all. The calculation needs the host's bundle untouched, because the interpreter
+ * is what checks it against the chart's bars.
+ */
+const SAMPLE_MARKET_DATA: PineScriptMarketDataInput = {
+  marketDataBundle: {
+    schemaVersion: 1,
+    closedThrough: 5_000_000,
+    primary: {
+      symbol: 'TEST.SH',
+      timeframe: '1',
+      bars: [{ timestamp: 0, open: 1, high: 1, low: 1, close: 1, volume: 1 }]
+    },
+    contexts: [{ symbol: 'TEST.SH', timeframe: '5', bars: [{ timestamp: 0 }] }]
+  },
+  dailyMarketData: {
+    primaryCalendarId: 'research/p17-daily-security',
+    snapshot: { calendarId: 'research/p17-daily-security', sessions: [] },
+    dailyBundle: {
+      schemaVersion: 1,
+      closedThrough: 86_400_000,
+      context: { symbol: 'TEST.SH', timeframe: '1D', calendarId: 'research/p17-daily-security', bars: [{ timestamp: 0 }] }
+    }
+  }
+}
+
+describe('market data on the wire', () => {
+  test('without data the probe keeps the original synthetic pair and sends no bundle', () => {
+    const h = harness()
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    const request = h.workers[0]?.last
+
+    expect(request?.bars.map(bar => bar.timestamp)).toEqual([0, 1])
+    expect(Object.prototype.hasOwnProperty.call(request, 'marketDataBundle')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(request, 'dailyMarketData')).toBe(false)
+  })
+
+  test('with data the probe sends its own one-minute bundle aligned with its own bars', () => {
+    const h = harness({ marketData: SAMPLE_MARKET_DATA })
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    const request = h.workers[0]?.last
+    const bundle = request?.marketDataBundle as Record<string, unknown>
+    const primary = bundle['primary'] as Record<string, unknown>
+
+    expect(request?.bars.map(bar => bar.timestamp)).toEqual([0, 60000])
+    expect(primary['timeframe']).toBe('1')
+    expect(primary['symbol']).toBe('TEST.SH')
+    // One array, not a copy: the message's bars and the bundle's primary bars are
+    // the same two objects, so no third copy can drift.
+    expect(primary['bars']).toBe(request?.bars)
+    expect(bundle['contexts']).toEqual((SAMPLE_MARKET_DATA.marketDataBundle as Record<string, unknown>)['contexts'])
+    expect(bundle['closedThrough']).toBe(5_000_000)
+    expect(request?.dailyMarketData).toBe(SAMPLE_MARKET_DATA.dailyMarketData)
+  })
+
+  test('the calculation sends the chart bars and the host bundle untouched', async () => {
+    const h = start({ marketData: SAMPLE_MARKET_DATA })
+    runtimes.push(h.runtime)
+    const data = bars(4)
+    const pending = h.template.calc(data, { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+
+    expect(request?.bars).toHaveLength(4)
+    expect(request?.bars.map(bar => bar.timestamp)).toEqual(data.map(bar => bar.timestamp))
+    expect(request?.marketDataBundle).toBe(SAMPLE_MARKET_DATA.marketDataBundle)
+    expect(request?.dailyMarketData).toBe(SAMPLE_MARKET_DATA.dailyMarketData)
+
+    h.workers[0]?.reply({ ...(resultOf([[null, 1, 2, 3]], ['avg']) as object), id: request?.id ?? '' })
+    await pending
+  })
+
+  test('the probe values never reach the calculation cache', async () => {
+    const h = harness({ marketData: SAMPLE_MARKET_DATA })
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    const probe = h.workers[0]?.last
+    // A probe answer that looks like real data must still be discarded.
+    h.workers[0]?.reply({ ...(resultOf([[7, 7]], ['avg']) as object), id: probe?.id ?? '' })
+    expect(h.ready).toHaveLength(1)
+
+    const handle = h.ready[0]
+    if (handle === undefined) throw new Error('onScriptReady was not called')
+    const template = createPineScriptTemplate(handle.name, handle.shortName, handle.titles)
+    const data = bars(3)
+    const pending = template.calc(data, { extendData: handle.token } as never)
+    expect(h.workers[0]?.last.bars).toHaveLength(3)
+    h.workers[0]?.reply({ ...(resultOf([[1, 2, 3]], ['avg']) as object), id: h.workers[0]?.last.id ?? '' })
+    expect(await pending).toEqual([{ plot0: 1 }, { plot0: 2 }, { plot0: 3 }])
+  })
+
+  test('replacing the data terminates the old worker and probes with the new bundle', () => {
+    const h = harness({ marketData: SAMPLE_MARKET_DATA })
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    const first = h.workers[0]
+
+    const other: PineScriptMarketDataInput = {
+      marketDataBundle: {
+        schemaVersion: 1,
+        closedThrough: 120000,
+        primary: { symbol: 'OTHER.SZ', timeframe: '1', bars: [{ timestamp: 0 }] },
+        contexts: []
+      }
+    }
+    h.runtime.setMarketData(other)
+    h.runtime.apply([h.script])
+
+    expect(first?.terminations).toBe(1)
+    const bundle = h.workers[1]?.last.marketDataBundle as Record<string, unknown>
+    expect((bundle['primary'] as Record<string, unknown>)['symbol']).toBe('OTHER.SZ')
+    expect(Object.prototype.hasOwnProperty.call(h.workers[1]?.last, 'dailyMarketData')).toBe(false)
+  })
+
+  test('clearing the data returns the probe to the bundle-less path', () => {
+    const h = harness({ marketData: SAMPLE_MARKET_DATA })
+    runtimes.push(h.runtime)
+    h.runtime.apply([h.script])
+    h.runtime.setMarketData(null)
+    h.runtime.apply([h.script])
+
+    const request = h.workers[1]?.last
+    expect(request?.bars.map(bar => bar.timestamp)).toEqual([0, 1])
+    expect(Object.prototype.hasOwnProperty.call(request, 'marketDataBundle')).toBe(false)
   })
 })

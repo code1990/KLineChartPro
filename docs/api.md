@@ -21,6 +21,7 @@ new KLineChartPro(
     structureEvents?: StructureEvent[];
     mtfScanResults?: MtfScanResult[];
     pineScripts?: PineScriptDeclaration[];
+    pineScriptMarketData?: PineScriptMarketDataInput;
   }
 ) => KLineChartPro
 ```
@@ -40,6 +41,7 @@ new KLineChartPro(
 + `structureEvents` 宿主提供的 BoS/ChoCH 结构事实；整体校验，任一事件非法时构造函数抛错。详见 `setStructureEvents`。
 + `mtfScanResults` 宿主已完成的多周期扫描结果；整体校验，任一行非法时构造函数抛错。详见 `setMtfScanResults`。
 + `pineScripts` 宿主提供的 Pine v6 指标脚本声明；整体校验，任一脚本非法时构造函数抛错。详见 `setPineScripts`。
++ `pineScriptMarketData` 图表级的 `request.security` 离线数据（raw JSON）；非法时构造函数抛错。详见 `setPineScriptMarketData`。
 + `datafeed` 行情数据源。切换 `symbol`/`period`、触发内部数据重置的公开操作或 `destroy()` 时 Pro 会先调用 `unsubscribe()`；此后数据源再通过旧回调推送的 bar（包括迟到的一次）会被忽略，既不写入当前图表也不评估告警，因此无需额外的取消令牌。
 + `exportIndicatorTemplates()` 导出当前已存在指标的模板列表。模板仅包含名称、计算参数、可见状态和主图/副图位置，可直接 JSON 序列化。
 + `applyIndicatorTemplate(template)` 将模板应用到当前图表中同名、同位置的已存在指标；成功返回 `true`，指标不存在或模板无效时返回 `false`。
@@ -203,6 +205,51 @@ chart.getPineScriptStatuses() // [{ id: 'fast', state: 'ready' }]
 - 这一层是派生物，不是用户绘图：它不出现在 `getDrawingObjects()`、`exportDrawingObjects()` 或 `exportWorkspace().overlays` 里，导入 Workspace 时伪造的私有组覆盖物同样会被丢弃。颜色、线宽与线型目前固定且不可编辑；线也不参与价格轴自动缩放，落在 K 线区间之外的端点只是看不见。
 
 Workspace 通过 `pineScripts` 字段保存这些声明（含源文本）。源文本属于用户主动导出的配置数据，Pro 不会把它写进日志、事件或截图。导入时先整体校验该字段，任一脚本非法即在删除指标/覆盖物或停止回放之前返回 `false`；旧 Workspace 的 `pineLikeScripts`（v1）字段会被一次性改写为 v6 声明，没有等价写法的脚本保留原文并以 `error` 状态呈现，不会静默消失。
+
+### setPineScriptMarketData(input)
+
+```typescript
+(input: PineScriptMarketDataInput | undefined) => boolean
+```
+
+把图表级的离线行情交给脚本 Worker，让 `request.security(symbol, "1D", ...)` 能真正运行。`PineScriptMarketDataInput` 是 `{ marketDataBundle, dailyMarketData? }`，两者都是 **raw JSON**：即传给 `createMarketDataBundle()` / `readDailyBundle()` 的那份对象，而不是它们返回的对象。
+
+- **为什么必须 raw JSON**：这两个工厂会补上 `timeframeMs`、`barCount`、`firstTimestamp`、`lastTimestamp`、`hash` 等派生字段，而它们自己的读取器又会拒绝这些字段。把工厂输出交回来的宿主会在 Worker 里收到 `E_CONTEXT_SHAPE` / `E_DAILY_SHAPE`，离真正出错的地方很远。Pro 因此在边界上直接拒绝，错误码 `E_MARKET_DATA_RAW`，消息点名具体字段并提示传 raw JSON。Pro 不会替宿主剥掉这些字段。
+- **校验范围**：Pro 只判断"能不能安全送进 Worker"——顶层与各层键集、`schemaVersion === 1`、`closedThrough` 为非负安全整数、`symbol`/`timeframe` 非空、`bars` 非空数组，以及拒绝函数、Symbol、循环引用、类实例、`NaN`/`Infinity`、`BigInt`、数组空洞、符号键与非枚举属性。价格区间、bar 时间、session 几何、日历一致性与 hash 仍由 Worker 内的解释器判定；Pro 不复制第二套语义校验，避免两套校验器漂移。
+- **原子性**：构造参数非法时，构造函数在挂载前抛错（`Invalid pineScriptMarketData: …`）；`setPineScriptMarketData()` 收到非法值时返回 `false`，运行时数据、脚本、状态和已画图层都不变。传 `undefined` 表示清除：带 `request.security` 的脚本随即变成 `error`（`E_REQUEST_CONTEXT`），不会保留一条来自旧数据的线。
+- **克隆与冻结**：合法输入在构造/设置时深拷贝一次并逐层冻结，`-0` 归一为 `0`，值为 `undefined` 的属性按 JSON 语义省略。宿主之后修改原对象不会改变运行结果。
+- **`primary` 必须与图表 bars 对齐**：`marketDataBundle.primary` 是分钟级 primary，必须与图表当前的 symbol、周期和逐根 `timestamp` 一致；日线/周线图表不能直接当 primary。不一致时解释器以 `E_REQUEST_CONTEXT` 拒绝，脚本进入 `error`；Pro 不回退、不补 bar、不聚合。图表新增 bar、切换周期或回放改变 bars 后，宿主必须重新调用 `setPineScriptMarketData()`。
+- **probe 是合成的**：脚本先在两根合成 1 分钟 bar 上发现 `plot` 槽位（只为了知道图例标题）。这两根用的 bundle 是 Pro 自己拼的，与真实日线不相交，因此不会读到任何未来值；真实计算仍用图表 bars 和宿主原始数据。
+- **不进 Workspace**：数据不写入 `PineScriptDeclaration`、`exportWorkspace()`、事件或截图。导入 Workspace 只替换脚本，宿主需要重新提供数据。
+- **不包含**：`1W`/`1M`、盘中或实时日线、跨市场请求、由 Pro 把分钟聚合成日线，以及任何网络或 provider 访问。
+
+```typescript
+const chart = new KLineChartPro({
+  container: 'chart', symbol, period, datafeed,
+  pineScripts: [{
+    id: 'daily', languageVersion: 6, visible: true,
+    source: '//@version=6\nindicator("Daily close")\nplot(request.security("600000.SH", "1D", close), "d")\n'
+  }],
+  // raw JSON：primary 与图表 bars 逐根一致，日线通过 calendarId 与快照联结
+  pineScriptMarketData: {
+    marketDataBundle: {
+      schemaVersion: 1, closedThrough,
+      primary: { symbol: '600000.SH', timeframe: '1', bars },
+      contexts: []
+    },
+    dailyMarketData: {
+      primaryCalendarId, snapshot,
+      dailyBundle: {
+        schemaVersion: 1, closedThrough,
+        context: { symbol: '600000.SH', timeframe: '1D', calendarId, bars: dailyBars }
+      }
+    }
+  }
+})
+
+// 图表 bars 变化后重新提供；传 undefined 清除
+chart.setPineScriptMarketData(nextInput) // false 表示输入非法，状态不变
+```
 
 ### 脚本状态面板
 

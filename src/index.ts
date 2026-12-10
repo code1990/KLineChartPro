@@ -35,6 +35,7 @@ import { AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus } from '
 import { StructureEvent, StructureEventClickCallback, StructureEventDirection, StructureEventKind } from './structure-event'
 import { MtfScanResult, MtfScanResultClickCallback, MtfScanStatus, MtfScanTrend } from './mtf-scan'
 import { PineScriptDeclaration } from './script/declaration'
+import { PineScriptMarketDataInput } from './script/market-data'
 import { PineScriptStatus } from './script/runtime'
 
 import './index.less'
@@ -49,5 +50,5 @@ export {
 }
 
 export type {
-  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, ChartAnnotationItem, ChartAnnotationItemType, ChartAnnotationOption, ChartAnnotationPoint, ChartAxisPointerOption, ChartDataZoomOption, ChartLegendOption, ChartLegendOptionItem, ChartLegendTargetType, ChartOption, ChartTextStyle, ChartTitleOption, ChartToolboxFeatureItem, ChartToolboxFeatureName, ChartToolboxOption, ChartTooltipOption, SetChartOptionOptions, Workspace, ComparisonSeries, ComparisonSeriesOptions, DateRange, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions, ChartEvent, ChartEventClickCallback, ChartEventType, AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus, StructureEvent, StructureEventClickCallback, StructureEventDirection, StructureEventKind, MtfScanResult, MtfScanResultClickCallback, MtfScanStatus, MtfScanTrend, PineScriptDeclaration, PineScriptStatus
+  Datafeed, SymbolInfo, Period, DatafeedSubscribeCallback, ChartProOptions, ChartPro, IndicatorTemplate, DrawingObject, ProCssVariables, ChartAnnotationItem, ChartAnnotationItemType, ChartAnnotationOption, ChartAnnotationPoint, ChartAxisPointerOption, ChartDataZoomOption, ChartLegendOption, ChartLegendOptionItem, ChartLegendTargetType, ChartOption, ChartTextStyle, ChartTitleOption, ChartToolboxFeatureItem, ChartToolboxFeatureName, ChartToolboxOption, ChartTooltipOption, SetChartOptionOptions, Workspace, ComparisonSeries, ComparisonSeriesOptions, DateRange, VisibleTimeRange, ChartType, PriceScaleMode, PriceScaleOptions, ChartEvent, ChartEventClickCallback, ChartEventType, AlertEvent, AlertRule, ReplayConfig, ReplayState, ReplayStatus, StructureEvent, StructureEventClickCallback, StructureEventDirection, StructureEventKind, MtfScanResult, MtfScanResultClickCallback, MtfScanStatus, MtfScanTrend, PineScriptDeclaration, PineScriptMarketDataInput, PineScriptStatus
 }

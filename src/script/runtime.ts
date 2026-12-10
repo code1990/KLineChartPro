@@ -43,11 +43,13 @@ import {
   plotColor,
   plotFigureKey
 } from './limits'
+import { createProbeMarketData, type PineScriptMarketDataInput } from './market-data'
 import {
   toPineScriptBars,
   type PineScriptBar,
   type PineScriptDiagnostic,
   type PineScriptVisual,
+  type PineScriptWorkerRequest,
   type PineScriptWorkerResponse
 } from './protocol'
 
@@ -87,6 +89,16 @@ export interface PineScriptRuntimeOptions {
   /** May tighten the fixed budget, never relax it. */
   timeoutMs?: number
   /**
+   * Chart-wide `request.security` data, already validated and frozen by
+   * `readPineScriptMarketData`.
+   *
+   * The runtime keeps the reference and does not re-validate it: the public
+   * boundary is the only place allowed to answer "is this input acceptable",
+   * and a second answer here would eventually disagree with it. Absent means
+   * this chart has no offline market data, which is the pre-I17.5 behaviour.
+   */
+  marketData?: PineScriptMarketDataInput | null
+  /**
    * Called once per successful revision, after its plot slots are known, with
    * the handle the chart must turn into an indicator. The runtime cannot create
    * indicators itself: it does not own the chart and must not reach into Core.
@@ -110,6 +122,14 @@ export interface PineScriptRuntime {
   compile: (value: unknown) => PineScriptDeclarationResult
   /** Atomically replaces the active scripts; returns one handle per script. */
   apply: (scripts: PineScriptCompiled[]) => PineScriptHandle[]
+  /**
+   * Replaces the chart-wide `request.security` data.
+   *
+   * Does not re-run anything: the component re-applies the current scripts so
+   * the probe and the next calculation both see the new data through one path.
+   * A runtime that applied on its own would probe twice per change.
+   */
+  setMarketData: (marketData: PineScriptMarketDataInput | null) => void
   getDeclarations: () => PineScriptDeclaration[]
   getStatuses: () => PineScriptStatus[]
   /**
@@ -255,12 +275,14 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
   private readonly _onScriptReady: ((handle: PineScriptHandle) => void) | null
   private readonly _onScriptVisuals: ((handle: PineScriptHandle, visuals: PineScriptVisual[]) => void) | null
   private _entries: ScriptEntry[] = []
+  private _marketData: PineScriptMarketDataInput | null = null
   private _disposed = false
 
   constructor (options: PineScriptRuntimeOptions) {
     this._createWorker = options.createWorker
     this._onScriptReady = options.onScriptReady ?? null
     this._onScriptVisuals = options.onScriptVisuals ?? null
+    this._marketData = options.marketData ?? null
     const requested = options.timeoutMs
     // The budget can only be tightened: a host must not be able to turn a
     // bounded calculation into an unbounded one.
@@ -304,8 +326,21 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
     // Plot slots are a property of the source, not of the chart data, so they
     // are discovered once per revision with synthetic bars. The chart is told
     // through `onScriptReady` when the slots — and therefore the figures — exist.
-    this._entries.forEach(entry => { this.request(entry, PROBE_BARS, 'probe') })
+    //
+    // With market data present the probe still uses synthetic bars, but its own
+    // bundle: the interpreter requires a bundle whose primary matches the run's
+    // bars, and the host's bundle is aligned with the chart's thousands, not with
+    // these two. The synthetic primary shares no session with the daily series, so
+    // every projected value is `null` and no future value is read.
+    const probe = this._marketData === null ? null : createProbeMarketData(this._marketData)
+    this._entries.forEach(entry => {
+      this.request(entry, probe === null ? PROBE_BARS : probe.bars, 'probe', undefined, undefined, probe)
+    })
     return this._entries.map(entry => ({ ...entry.handle, titles: [...entry.handle.titles] }))
+  }
+
+  setMarketData (marketData: PineScriptMarketDataInput | null): void {
+    this._marketData = marketData
   }
 
   getDeclarations (): PineScriptDeclaration[] {
@@ -381,7 +416,8 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
     bars: readonly PineScriptBar[],
     kind: 'probe' | 'calc',
     resolve: (points: PineScriptPoint[]) => void = () => {},
-    barKey: string = barKeyOf(bars)
+    barKey: string = barKeyOf(bars),
+    probe: { readonly bars: readonly PineScriptBar[], readonly bundle: unknown } | null = null
   ): void {
     const worker = this.ensureWorker(entry)
     if (worker === null) {
@@ -403,12 +439,35 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
     pending.timer = setTimeout(() => { this.handleDeadline(entry) }, this._timeoutMs)
     entry.pending.push(pending)
     try {
-      worker.postMessage({ kind: 'run', id, source: entry.script.source, bars })
+      worker.postMessage(this.requestMessage(entry, id, bars, kind, probe))
     } catch {
       this.settle(entry, pending)
       this.setError(entry, { code: 'E_WORKER_UNAVAILABLE', message: 'The worker refused the request.', line: 1, column: 1 })
       resolve(emptyPoints(bars.length))
     }
+  }
+
+  /**
+   * The one place a worker message is assembled.
+   *
+   * Probe and calculation differ only in which bundle they carry, and both must
+   * omit a key rather than send `undefined`: a structured clone of `undefined`
+   * still produces a property whose value is not JSON. Keeping both paths here
+   * is what stops the two from drifting into different field names.
+   */
+  private requestMessage (
+    entry: ScriptEntry,
+    id: string,
+    bars: readonly PineScriptBar[],
+    kind: 'probe' | 'calc',
+    probe: { readonly bundle: unknown } | null
+  ): PineScriptWorkerRequest {
+    const message: PineScriptWorkerRequest = { kind: 'run', id, source: entry.script.source, bars }
+    const data = this._marketData
+    if (data === null) return message
+    message.marketDataBundle = kind === 'probe' && probe !== null ? probe.bundle : data.marketDataBundle
+    if (data.dailyMarketData !== undefined) message.dailyMarketData = data.dailyMarketData
+    return message
   }
 
   private ensureWorker (entry: ScriptEntry): WorkerPort | null {

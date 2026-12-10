@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+    #probe-container { width: 300px; height: 200px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<div id="probe-container"></div>
+<script type="module">
+  /*
+   * I17.5 production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine v6 worker, the
+   * Blob URL factory, the Core indicator path and the new market-data boundary
+   * are all the shipped ones — no source imports, no test doubles.
+   *
+   * The chart's 160 one-minute bars start exactly at the first session's close.
+   * The daily series has one row for that session (close 110) and none after, so
+   * every bar of the chart observes a closed session and reads that row: the
+   * projected line is a flat 110 that must reach the canvas. That is the whole
+   * point of the page — a real worker, a real calendar join, a real line.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  // Any fetch after this point is a network dependency the page must not have.
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+
+  // ---- fixture data -------------------------------------------------------
+  //
+  // Three Shanghai sessions (09:30–11:30, 13:00–15:00). The daily side carries
+  // one row, for the first session only; the other two are holes, which is what
+  // `gaps_off` holds the first value across.
+
+  const D1_CLOSE = 1796108400000
+  const DAY_ONE = {
+    sessionId: 'cn-a-2026-12-01',
+    tradingDate: '2026-12-01',
+    opensAt: 1796088600000,
+    closesAt: D1_CLOSE,
+    segments: [
+      { opensAt: 1796088600000, closesAt: 1796095800000 },
+      { opensAt: 1796101200000, closesAt: D1_CLOSE }
+    ]
+  }
+
+  const SNAPSHOT = {
+    schemaVersion: 1,
+    calendarId: 'research/p17-daily-security',
+    snapshotId: 'research-session-v1-dbedf2347ade819e25dd8eb75ec11ed8',
+    market: 'RESEARCH',
+    timezone: 'Asia/Shanghai',
+    coverage: { firstDate: '2026-12-01', lastDate: '2026-12-03' },
+    upstream: {
+      endpoint: 'https://example.invalid/research/p17-daily-security',
+      request: { startDate: '20261201', endDate: '20261203' },
+      httpStatus: 200,
+      responseSha256: 'f5328ca0a1501e9272712d112e81a4420659de0a49e4711e061b57d4efcc038b',
+      responseBytes: 96,
+      capturedAt: '2026-12-09T00:00:00Z'
+    },
+    sessions: [
+      DAY_ONE,
+      {
+        sessionId: 'cn-a-2026-12-02',
+        tradingDate: '2026-12-02',
+        opensAt: 1796175000000,
+        closesAt: 1796194800000,
+        segments: [
+          { opensAt: 1796175000000, closesAt: 1796182200000 },
+          { opensAt: 1796187600000, closesAt: 1796194800000 }
+        ]
+      },
+      {
+        sessionId: 'cn-a-2026-12-03',
+        tradingDate: '2026-12-03',
+        opensAt: 1796261400000,
+        closesAt: 1796281200000,
+        segments: [
+          { opensAt: 1796261400000, closesAt: 1796268600000 },
+          { opensAt: 1796274000000, closesAt: 1796281200000 }
+        ]
+      }
+    ]
+  }
+
+  const DAILY_INPUT = {
+    primaryCalendarId: SNAPSHOT.calendarId,
+    snapshot: SNAPSHOT,
+    dailyBundle: {
+      schemaVersion: 1,
+      closedThrough: 1796281200000,
+      context: {
+        symbol: 'TEST.SH',
+        timeframe: '1D',
+        calendarId: SNAPSHOT.calendarId,
+        bars: [{
+          timestamp: 1796088600000,
+          open: 105,
+          high: 112,
+          low: 104,
+          close: 110,
+          volume: 5000,
+          closesAt: D1_CLOSE,
+          calendarId: SNAPSHOT.calendarId,
+          sessionId: DAY_ONE.sessionId,
+          tradingDate: DAY_ONE.tradingDate
+        }]
+      }
+    }
+  }
+
+  const createBar = index => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.15 * index
+    return {
+      timestamp: D1_CLOSE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  }
+  const DATA = Array.from({ length: 160 }, (_, index) => createBar(index))
+  const CLOSED_THROUGH = DATA[DATA.length - 1].timestamp + 60000
+
+  const BUNDLE = {
+    schemaVersion: 1,
+    closedThrough: CLOSED_THROUGH,
+    primary: {
+      symbol: 'TEST.SH',
+      timeframe: '1',
+      bars: DATA.map(bar => ({
+        timestamp: bar.timestamp,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume
+      }))
+    },
+    contexts: []
+  }
+
+  const MARKET_DATA = { marketDataBundle: BUNDLE, dailyMarketData: DAILY_INPUT }
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  const SOURCE = '//@version=6\nindicator("Daily close")\nplot(request.security("TEST.SH", "1D", close), "d")\n'
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = (options, container = document.querySelector('#chart')) => new KLineChartPro({
+    container,
+    symbol: { ticker: 'TEST.SH', name: 'I17.5 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    pineScripts: [{ id: 'daily', languageVersion: 6, source: SOURCE, visible: true }],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  const magentas = () => {
+    let count = 0
+    for (const canvas of document.querySelectorAll('canvas')) {
+      const context = canvas.getContext('2d')
+      if (context === null) continue
+      let data
+      try { data = context.getImageData(0, 0, canvas.width, canvas.height).data } catch { continue }
+      for (let index = 0; index < data.length; index += 4) {
+        // Plot slot 0 is #FF00FF: no candle, grid or axis ink is magenta.
+        if (data[index] > 200 && data[index + 1] < 80 && data[index + 2] > 200) count += 1
+      }
+    }
+    return count
+  }
+
+  const timings = {}
+
+  // 1) A daily request runs on real data and draws.
+  const startedAt = performance.now()
+  let pro = makePro({ pineScriptMarketData: MARKET_DATA })
+  timings.constructorMs = Math.round(performance.now() - startedAt)
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the daily request reaches ready', JSON.stringify(statuses))
+
+  await settle()
+  const magentaPixels = magentas()
+  expect(magentaPixels > 20, 'the projected daily line reaches the canvas', `${magentaPixels} magenta pixels`)
+
+  // 2) The Workspace keeps scripts, never the data.
+  const exported = pro.exportWorkspace()
+  expect(Array.isArray(exported.pineScripts) && exported.pineScripts.length === 1, 'workspace exports the declaration', JSON.stringify(exported.pineScripts))
+  expect(!('pineScriptMarketData' in exported), 'workspace never carries market data', Object.keys(exported).join(','))
+  expect(!('marketDataBundle' in exported), 'workspace never carries the bundle', Object.keys(exported).join(','))
+
+  // 3) Clearing the data fails loudly and removes the line.
+  const clearedAt = performance.now()
+  const cleared = pro.setPineScriptMarketData(undefined)
+  timings.clearMs = Math.round(performance.now() - clearedAt)
+  expect(cleared === true, 'clearing the data is accepted', String(cleared))
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'a script without data reports an error', JSON.stringify(statuses))
+  expect(String(statuses[0]?.code ?? '').length > 0, 'the error carries a code', JSON.stringify(statuses[0]))
+  await settle()
+  expect(magentas() === 0, 'the line is gone once the data is cleared', `${magentas()} magenta pixels`)
+
+  // 4) An invalid input is refused without touching the state.
+  const before = JSON.stringify(pro.getPineScriptStatuses())
+  const refused = pro.setPineScriptMarketData({ marketDataBundle: { ...BUNDLE, primary: { ...BUNDLE.primary, hash: 'not-raw' } } })
+  expect(refused === false, 'factory output is refused', String(refused))
+  expect(JSON.stringify(pro.getPineScriptStatuses()) === before, 'a refused input leaves the status untouched', 'status changed')
+  const refusedVersion = pro.setPineScriptMarketData({ marketDataBundle: { ...BUNDLE, schemaVersion: 2 } })
+  expect(refusedVersion === false, 'a wrong schema version is refused', String(refusedVersion))
+
+  // 5) Supplying the data again restores the line.
+  const restoredAt = performance.now()
+  const restored = pro.setPineScriptMarketData(MARKET_DATA)
+  timings.setMs = Math.round(performance.now() - restoredAt)
+  expect(restored === true, 'valid data is accepted again', String(restored))
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the script recovers', JSON.stringify(statuses))
+  await settle()
+  expect(magentas() > 20, 'the line comes back', `${magentas()} magenta pixels`)
+
+  // 6) A bad constructor argument throws before anything is mounted. The empty
+  //    container is the evidence: a chart that had started rendering would have
+  //    marked it and appended a canvas.
+  const probeContainer = document.querySelector('#probe-container')
+  let threw = null
+  try {
+    makePro({ pineScriptMarketData: { marketDataBundle: { schemaVersion: 1 } } }, probeContainer)
+  } catch (error) {
+    threw = error
+  }
+  expect(threw !== null && String(threw.message).includes('Invalid pineScriptMarketData'), 'the constructor refuses invalid data', threw === null ? 'no throw' : String(threw.message))
+  expect(!probeContainer.classList.contains('klinecharts-pro'), 'the failed constructor marks no container', probeContainer.className)
+  expect(probeContainer.children.length === 0, 'the failed constructor renders nothing', `${probeContainer.children.length} children`)
+
+  // 7) destroy/rebuild leaves no worker behind.
+  pro.destroy()
+  pro = null
+  await settle()
+  expect(terminated.length === created.length, 'every worker is terminated on destroy', `${created.length} created / ${terminated.length} terminated`)
+
+  pro = makePro({ pineScriptMarketData: MARKET_DATA })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt chart runs again', JSON.stringify(statuses))
+  pro.destroy()
+  await settle()
+  expect(terminated.length === created.length, 'the rebuild leaves no worker behind', `${created.length} created / ${terminated.length} terminated`)
+
+  // 8) No network: every bar came from the local datafeed.
+  expect(fetches.length === 0, 'the page never calls fetch', fetches.join(','))
+
+  window.__i175 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    created: created.length,
+    terminated: terminated.length,
+    timings,
+    errors
+  }
+  document.title = window.__i175.passed === window.__i175.total && errors.length === 0 ? 'I17.5 OK' : 'I17.5 FAILED'
+</script>
+</body>
+</html>

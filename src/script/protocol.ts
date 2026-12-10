@@ -99,12 +99,26 @@ export type PineScriptRunResult =
   | PineScriptRunSuccess
   | { ok: false, error: PineScriptDiagnostic }
 
-/** Request envelope understood by the P5 worker entry. */
+/**
+ * Request envelope understood by the P5 worker entry.
+ *
+ * `bars` is readonly so the two frozen probe arrays can be sent without copying
+ * a chart's bars first; nothing on the wire mutates them.
+ *
+ * `marketDataBundle` and `dailyMarketData` are `unknown` on purpose. Their raw
+ * shape is validated where the host enters (`./market-data`), and their meaning
+ * is judged by the worker's own contract readers, which is why this mirror must
+ * not restate either. They are omitted, never sent as `undefined`, when the
+ * chart has no data: a structured clone of `undefined` would still create a key
+ * whose value is not JSON.
+ */
 export interface PineScriptWorkerRequest {
   kind: 'run'
   id: string
   source: string
-  bars: PineScriptBar[]
+  bars: readonly PineScriptBar[]
+  marketDataBundle?: unknown
+  dailyMarketData?: unknown
 }
 
 /** Response envelope produced by the P5 worker entry. */

@@ -31,6 +31,7 @@ import type { AlertEvent, AlertRule, ReplayConfig, ReplayState } from './replay-
 import { createStructureEvents, type StructureEvent, type StructureEventClickCallback } from './structure-event'
 import { createMtfScanResults, type MtfScanResult, type MtfScanResultClickCallback } from './mtf-scan'
 import { compilePineScriptDeclarations, type PineScriptDeclaration } from './script/declaration'
+import { readPineScriptMarketData, type PineScriptMarketDataInput } from './script/market-data'
 import type { PineScriptStatus } from './script/runtime'
 
 const Logo = (
@@ -76,6 +77,18 @@ export default class KLineChartPro implements ChartPro {
         throw new Error(`Invalid mtfScanResults: ${compiled.error.message}`)
       }
     }
+    let pineScriptMarketData: PineScriptMarketDataInput | undefined
+    if (options.pineScriptMarketData !== undefined) {
+      // Atomic rejection, and the reason this is done here rather than in the
+      // component: a chart must never mount and then discover that its own
+      // `request.security` data cannot be transferred. The read clones and
+      // freezes, so later mutations of the host's object change nothing.
+      const read = readPineScriptMarketData(options.pineScriptMarketData)
+      if (!read.ok) {
+        throw new Error(`Invalid pineScriptMarketData: ${read.error.message}`)
+      }
+      pineScriptMarketData = read.data
+    }
     this._container.classList.add('klinecharts-pro')
     this._container.setAttribute('data-theme', options.theme ?? 'light')
 
@@ -115,7 +128,8 @@ export default class KLineChartPro implements ChartPro {
           datafeed={options.datafeed}
           structureEvents={options.structureEvents ?? []}
           mtfScanResults={options.mtfScanResults ?? []}
-          pineScripts={options.pineScripts ?? []}/>
+          pineScripts={options.pineScripts ?? []}
+          {...(pineScriptMarketData === undefined ? {} : { pineScriptMarketData })}/>
       ),
       this._container
     )
@@ -341,6 +355,10 @@ export default class KLineChartPro implements ChartPro {
 
   getPineScriptStatuses (): PineScriptStatus[] {
     return this._chartApi!.getPineScriptStatuses()
+  }
+
+  setPineScriptMarketData (input: PineScriptMarketDataInput | undefined): boolean {
+    return this._chartApi!.setPineScriptMarketData(input)
   }
 
   setStructureEvents (events: StructureEvent[]): boolean {

@@ -59,12 +59,20 @@ import { createMtfScanResultSnapshot, createMtfScanResults, isMtfScannerCompact,
 import { createAlertRules, createReplayConfig, createReplayData, getAlertEvents, getReplayCursor, type AlertEvent, type AlertRule, type ReplayConfig, type ReplayState } from './replay-alert'
 import { migrateLegacyPineLikeScripts } from './script/declaration'
 import type { PineScriptCompiled, PineScriptDeclaration } from './script/declaration'
+import { readPineScriptMarketData, type PineScriptMarketDataInput } from './script/market-data'
 import { createPineScriptRuntime, type PineScriptHandle, type PineScriptRuntime, type PineScriptStatus } from './script/runtime'
 import { createPineScriptWorker } from './script/worker'
 import type { PineScriptVisual } from './script/protocol'
 import { createPineVisualOverlays, isPineVisualGroup, registerPineVisualOverlay, withoutPineVisuals } from './script/visual'
 
-export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container'>> {
+export interface ChartProComponentProps extends Required<Omit<ChartProOptions, 'container' | 'pineScriptMarketData'>> {
+  /**
+   * Optional so "no market data" stays a missing prop rather than a required
+   * `undefined`: `Required<>` would otherwise turn every chart into one that
+   * must say so explicitly. The value is already validated and frozen by the
+   * constructor; nothing here re-reads the host's raw object.
+   */
+  pineScriptMarketData?: PineScriptMarketDataInput
   ref: (chart: Omit<ChartPro, 'destroy'>) => void
 }
 
@@ -262,6 +270,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
    */
   const pineScriptRuntime: PineScriptRuntime = createPineScriptRuntime({
     createWorker: createPineScriptWorker,
+    marketData: props.pineScriptMarketData ?? null,
     // The runtime discovers plot slots asynchronously (it needs the worker to
     // parse the source), so the indicator itself is created from this callback
     // rather than from `apply()`'s return value.
@@ -283,6 +292,14 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   // single source of truth; this signal only tells the panel that the list was
   // replaced (and therefore that polling has to re-arm).
   const [pineScriptDeclarations, setPineScriptDeclarations] = createSignal<PineScriptDeclaration[]>([])
+  /**
+   * The compiled list last handed to the runtime.
+   *
+   * Kept outside the runtime because re-applying is a component decision: the
+   * runtime does not know when the chart wants new data to take effect, and a
+   * second apply inside the runtime would probe twice per change.
+   */
+  let currentPineScripts: PineScriptCompiled[] = []
 
   const isPineScriptIndicator = (indicator: Indicator): boolean => [...pineScriptIndicators.values()].includes(indicator.id)
 
@@ -364,12 +381,38 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
   }
 
   const applyPineScripts = (scripts: PineScriptCompiled[]): void => {
+    // Remembered so a market-data change can re-apply the same list: the probe
+    // and every later calculation read the runtime's data, so replacing it
+    // without re-applying would leave the chart on the old bundle until the
+    // next `setPineScripts`.
+    currentPineScripts = scripts
     removePineScriptIndicators()
     // `apply` returns immediately; each script's indicator is created from
     // `onScriptReady` once its plot slots are known, which is why the caller
     // must not expect indicators to exist when this function returns.
     pineScriptRuntime.apply(scripts)
     setPineScriptDeclarations(pineScriptRuntime.getDeclarations())
+  }
+
+  /**
+   * Replaces or clears the chart-wide `request.security` data.
+   *
+   * Invalid input is refused before anything is touched — the runtime keeps its
+   * old data, the scripts keep their lines, and no worker is re-created. Valid
+   * input is stored and, when scripts exist, re-applied: the same list, a fresh
+   * probe, so the new bundle is what the next calculation is checked against.
+   */
+  const setPineScriptMarketData = (input: unknown): boolean => {
+    if (input === undefined) {
+      pineScriptRuntime.setMarketData(null)
+      if (currentPineScripts.length > 0) applyPineScripts(currentPineScripts)
+      return true
+    }
+    const read = readPineScriptMarketData(input)
+    if (!read.ok) return false
+    pineScriptRuntime.setMarketData(read.data)
+    if (currentPineScripts.length > 0) applyPineScripts(currentPineScripts)
+    return true
   }
 
   /**
@@ -1269,6 +1312,7 @@ const ChartProComponent: Component<ChartProComponentProps> = props => {
     setPineScripts: (declarations: PineScriptDeclaration[]) => setPineScripts(declarations),
     getPineScripts: () => pineScriptRuntime.getDeclarations(),
     getPineScriptStatuses: (): PineScriptStatus[] => pineScriptRuntime.getStatuses(),
+    setPineScriptMarketData: (input: PineScriptMarketDataInput | undefined) => setPineScriptMarketData(input),
     setStructureEvents,
     getStructureEvents: () => structureEvents().map(event => ({ ...event })),
     onStructureEventClick: callback => {
