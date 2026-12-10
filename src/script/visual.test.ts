@@ -175,6 +175,20 @@ describe('what is drawn', () => {
     expect(overlay?.extendData).toEqual({ label: 'entry', index: 0 })
   })
 
+  test('an updated label draws the final position and text, not the ones it was created with', () => {
+    // I17.7: the interpreter rewrites `x`, `y` and `text` in place and hands over
+    // the final snapshot only. Pro is a pure function of that DTO, so the overlay
+    // has to carry the new values — a cache keyed by `index` would keep the old
+    // ones and no compiler would notice.
+    const created = createPineVisualOverlay(anchor(4, 103, 'entry'), 'g')
+    const updated = createPineVisualOverlay(anchor(110, 120, 'latest', 0), 'g')
+    expect(created?.points).toEqual([{ dataIndex: 4, value: 103 }])
+    expect(created?.extendData).toEqual({ label: 'entry', index: 0 })
+    expect(updated?.points).toEqual([{ dataIndex: 110, value: 120 }])
+    expect(updated?.extendData).toEqual({ label: 'latest', index: 0 })
+    expect(updated?.name).toBe(PINE_VISUAL_LABEL_OVERLAY_NAME)
+  })
+
   test('a label with an empty string or a fractional bar draws nothing', () => {
     expect(createPineVisualOverlay(anchor(0, 100, ''), 'g')).toBeNull()
     expect(createPineVisualOverlay(anchor(0.5, 100), 'g')).toBeNull()

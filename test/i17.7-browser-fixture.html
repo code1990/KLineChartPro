@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I17.7 production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine v6 worker, the
+   * Blob URL factory, the Core overlay layer and the shipped label decoder are all
+   * the real ones — no source imports, no test doubles.
+   *
+   * An update has no new field to grep for, so the evidence has to be positional.
+   * Three script pairs make it:
+   *
+   * 1. **Geometry.** A label created at `(110, 120)` and a label created at
+   *    `(60, 103)` then moved to `(110, 120)` must paint at the same pixel. If the
+   *    setter were dropped, the moved one would paint where it was created and the
+   *    texts would differ; if it were applied to the wrong slot, the pixel would
+   *    differ. Same chart instance, so the coordinate mapping is identical.
+   * 2. **Text.** A label re-lettered from `OLD` to `NEW` must paint only `NEW`: the
+   *    worker returns the final snapshot, so the old string never reaches the host.
+   * 3. **Freshness.** `FIRST` and `OLD` must never be painted at all, which is what
+   *    separates "the host rereads the final snapshot" from "the host kept the
+   *    first one".
+   *
+   * The evidence is an intercepted `fillText`, not a pixel count: a label paints in
+   * `#9AA4B2`, the same colour a level and a line already use, so counting ink
+   * could not tell the three kinds apart.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  // Every string the chart paints, with the colour, the alignment, the measured
+  // width and the point it used. Installed before the bundle loads so the first
+  // frame is seen too.
+  //
+  // The width is recorded because a label is centred: Core hands `fillText` the
+  // left edge, so two different strings at the same anchor start at different x.
+  // The centre (`x + width / 2`) is the anchor, and that is what two runs can be
+  // compared on.
+  const fills = []
+  const realFillText = CanvasRenderingContext2D.prototype.fillText
+  CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+    fills.push({
+      text: String(text),
+      fill: String(this.fillStyle),
+      font: String(this.font),
+      align: String(this.textAlign),
+      width: this.measureText(String(text)).width,
+      x,
+      y
+    })
+    return realFillText.call(this, text, x, y, maxWidth)
+  }
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+
+  const BASE = 1796088600000
+  const DATA = Array.from({ length: 120 }, (_, index) => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.1 * index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // The reference point: an anchor created where the moved one will end up.
+  const PIN = '//@version=6\nindicator("Pin")\nvar a = label.new(110, 120, "PIN")\nplot(close)\n'
+
+  // The same anchor, created early and moved late. Its mid-run text `FIRST` must
+  // never be painted: only the final snapshot leaves the worker.
+  const MOVE =
+    '//@version=6\nindicator("Move")\nvar a = label.new(60, 103, "FIRST")\n' +
+    'if bar_index == 100\n' +
+    '    label.set_xy(a, 110, 120)\n' +
+    '    label.set_text(a, "LATEST")\n' +
+    'plot(close)\n'
+
+  // Text only: the point never moves, so a wrong `set_text` shows up as `OLD`.
+  const RETEXT =
+    '//@version=6\nindicator("Retext")\nvar a = label.new(110, 120, "OLD")\n' +
+    'if bar_index == 50\n    label.set_text(a, "NEW")\n' +
+    'plot(close)\n'
+
+  // All three kinds, with one anchor moved and re-lettered and one deleted.
+  const ALL_KINDS =
+    '//@version=6\nindicator("All")\n' +
+    'hline(120, title="level")\n' +
+    'var l = line.new(0, 96, 8, 108)\n' +
+    'var a = label.new(2, 101, "entry")\n' +
+    'var b = label.new(9, 105, "exit")\n' +
+    'if bar_index == 3\n' +
+    '    label.set_xy(a, 50, 104)\n' +
+    '    label.set_text(a, "entry moved")\n' +
+    'if bar_index == 4\n    label.delete(b)\n' +
+    'plot(close)\n'
+
+  // A setter that refuses: the run fails, so the layer must clear.
+  const EMPTY_SET = '//@version=6\nindicator("Empty")\nvar a = label.new(2, 101, "keep")\n' +
+    'if bar_index == 3\n    label.set_text(a, "")\nplot(close)\n'
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I17.7 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const script = (id, source) => [{ id, languageVersion: 6, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  const painted = (text, from = 0) => fills.slice(from).filter(entry => entry.text === text)
+  const mark = () => fills.length
+  /** The anchor point a string was painted at, or null. */
+  const pointOf = (text, from = 0) => {
+    const entry = painted(text, from).at(-1)
+    if (entry === undefined) return null
+    return {
+      x: entry.align === 'center' ? entry.x : entry.x + entry.width / 2,
+      y: entry.y,
+      fill: entry.fill,
+      font: entry.font,
+      width: entry.width
+    }
+  }
+
+  const timings = {}
+
+  const startedAt = performance.now()
+  let pro = makePro({ pineScripts: script('pin', PIN) })
+  timings.constructorMs = Math.round(performance.now() - startedAt)
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the reference label reaches ready', JSON.stringify(statuses))
+  await settle()
+
+  // 1) The reference point, so the moved anchor can be compared against it.
+  const pinPoint = pointOf('PIN')
+  expect(pinPoint !== null, 'the reference label is painted', 'not painted')
+  expect(
+    pinPoint !== null && /#9aa4b2|154,\s*164,\s*178/i.test(pinPoint.fill),
+    'the reference label uses the fixed neutral colour',
+    pinPoint?.fill ?? 'no fill'
+  )
+  expect(
+    pinPoint !== null && /10px/.test(pinPoint.font),
+    'the reference label uses the fixed ten-pixel size',
+    pinPoint?.font ?? 'no font'
+  )
+
+  // 2) Move the anchor and re-letter it late in the run.
+  const moveMark = mark()
+  pro.setPineScripts(script('move', MOVE))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the moving-label script reaches ready', JSON.stringify(statuses))
+  await settle()
+
+  const movedPoint = pointOf('LATEST', moveMark)
+  expect(movedPoint !== null, 'the updated text reaches the canvas', 'not painted')
+  expect(
+    painted('FIRST', moveMark).length === 0,
+    'the text the anchor carried before the update is never painted',
+    `${painted('FIRST', moveMark).length} painted strings`
+  )
+  expect(
+    movedPoint !== null && pinPoint !== null &&
+      Math.abs(movedPoint.x - pinPoint.x) <= 2 &&
+      Math.abs(movedPoint.y - pinPoint.y) <= 2,
+    'the moved anchor lands where an anchor created there lands',
+    `moved ${movedPoint?.x},${movedPoint?.y} vs pin ${pinPoint?.x},${pinPoint?.y}`
+  )
+
+  // 3) Text only: the point stays where it was created.
+  const retextMark = mark()
+  pro.setPineScripts(script('retext', RETEXT))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the re-lettering script reaches ready', JSON.stringify(statuses))
+  await settle()
+  const newPoint = pointOf('NEW', retextMark)
+  expect(newPoint !== null, 'the rewritten text is painted', 'not painted')
+  expect(
+    painted('OLD', retextMark).length === 0,
+    'the replaced text is never painted',
+    `${painted('OLD', retextMark).length} painted strings`
+  )
+  expect(
+    newPoint !== null && pinPoint !== null && Math.abs(newPoint.x - pinPoint.x) <= 2,
+    'a text-only update keeps the anchor where it was created',
+    `new ${newPoint?.x} vs pin ${pinPoint?.x}`
+  )
+
+  // 4) An updated anchor coexists with a level and a segment, and the deleted one
+  //    is gone. The layer stays derived: no user drawing, nothing in the workspace.
+  const kindsMark = mark()
+  pro.setPineScripts(script('all', ALL_KINDS))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the three-kind script reaches ready', JSON.stringify(statuses))
+  await settle()
+  expect(
+    painted('entry moved', kindsMark).length > 0,
+    'the updated anchor is drawn next to the level and the line',
+    `${painted('entry moved', kindsMark).length} painted strings`
+  )
+  expect(
+    painted('entry', kindsMark).length === 0 && painted('exit', kindsMark).length === 0,
+    'neither the pre-update text nor the deleted anchor is painted',
+    `${painted('entry', kindsMark).length} / ${painted('exit', kindsMark).length}`
+  )
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'an updated label is not a user drawing', `${pro.getDrawingObjects?.().length} drawings`)
+  const drawingExport = pro.exportDrawingObjects ? pro.exportDrawingObjects() : []
+  expect(Array.isArray(drawingExport) && drawingExport.length === 0, 'the drawing export carries no label', JSON.stringify(drawingExport).slice(0, 80))
+  const workspace = pro.exportWorkspace()
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the workspace keeps the script', JSON.stringify(workspace.pineScripts))
+  expect(!('visuals' in workspace), 'the workspace carries no visual snapshot', Object.keys(workspace).join(','))
+  expect((workspace.overlays ?? []).length === 0, 'the workspace carries no overlay', JSON.stringify(workspace.overlays))
+
+  // 5) A resize re-derives the points instead of leaving stale pixels behind.
+  //    Pro exposes no `resize()`; the chart follows its container.
+  const container = document.querySelector('#chart')
+  const resizeMark = mark()
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  await settle()
+  expect(
+    painted('entry moved', resizeMark).length > 0,
+    'the updated label is redrawn after a resize',
+    `${painted('entry moved', resizeMark).length} painted strings`
+  )
+  container.style.width = '900px'
+  container.style.height = '520px'
+  await settle()
+
+  // 6) A refused setter clears the layer: an empty new text fails the run.
+  const failedMark = mark()
+  pro.setPineScripts(script('empty', EMPTY_SET))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'an empty set_text fails the run', JSON.stringify(statuses))
+  expect(String(statuses[0]?.code ?? '') === 'E_LABEL_TEXT', 'the failure names the text rule', String(statuses[0]?.code))
+  await settle()
+  expect(painted('entry moved', failedMark).length === 0, 'a failed run leaves no label on the canvas', `${painted('entry moved', failedMark).length} painted strings`)
+
+  // 7) Removing the script clears the layer too.
+  const removedMark = mark()
+  pro.setPineScripts([])
+  await settle()
+  await settle()
+  expect(painted('entry moved', removedMark).length === 0, 'removing the script clears the layer', `${painted('entry moved', removedMark).length} painted strings`)
+
+  // 8) destroy/rebuild leaves no worker behind.
+  pro.destroy()
+  pro = null
+  await settle()
+  expect(terminated.length === created.length, 'every worker is terminated on destroy', `${created.length} created / ${terminated.length} terminated`)
+
+  // The mark is taken *before* the chart exists: a rebuilt chart paints its label
+  // during the first settle, so a mark taken afterwards would count zero.
+  const rebuildMark = mark()
+  pro = makePro({ pineScripts: script('move', MOVE) })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt chart runs again', JSON.stringify(statuses))
+  await settle()
+  expect(
+    painted('LATEST', rebuildMark).length > 0,
+    'the rebuilt chart draws the updated label again',
+    `${painted('LATEST', rebuildMark).length} painted strings`
+  )
+  pro.destroy()
+  await settle()
+  expect(terminated.length === created.length, 'the rebuild leaves no worker behind', `${created.length} created / ${terminated.length} terminated`)
+
+  // 9) No network: every bar came from the local datafeed.
+  expect(fetches.length === 0, 'the page never calls fetch', fetches.join(','))
+
+  window.__i177 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    created: created.length,
+    terminated: terminated.length,
+    timings,
+    errors
+  }
+  document.title = window.__i177.passed === window.__i177.total && errors.length === 0 ? 'I17.7 OK' : 'I17.7 FAILED'
+</script>
+</body>
+</html>

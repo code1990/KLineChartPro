@@ -402,6 +402,32 @@ const segment = (x1: number, y1: number, x2: number, y2: number, index = 0): Pin
     ])
   })
 
+  test('a second run replaces an updated label instead of merging with the first', async () => {
+    // I17.7: an update has no new field, so the only thing that can go wrong here
+    // is a layer that keeps the previous values — by index, by text or by never
+    // rebuilding. Two runs of the same anchor must leave exactly the second set.
+    const h = start()
+    runtimes.push(h.runtime)
+    const first = h.template.calc(bars(3), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({
+      ...(resultOf([[1, 2, 3]], ['avg'], [anchorOf(0, 100, 'entry')]) as object),
+      id: h.workers[0].last.id
+    })
+    await first
+    expect(h.runtime.getVisuals('a')).toEqual([anchorOf(0, 100, 'entry')])
+
+    // A different bar list, because the same one is answered from the cache and
+    // would never reach a worker — the point here is the layer, not the cache.
+    const second = h.template.calc(bars(4), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({
+      ...(resultOf([[1, 2, 3, 4]], ['avg'], [anchorOf(2, 101, 'latest')]) as object),
+      id: h.workers[0].last.id
+    })
+    await second
+    expect(h.runtime.getVisuals('a')).toEqual([anchorOf(2, 101, 'latest')])
+    expect(h.announced.at(-1)?.visuals).toEqual([anchorOf(2, 101, 'latest')])
+  })
+
   test('a label with an empty string, a fractional bar or an extra field is refused', async () => {
     const malformed: unknown[][] = [
       [anchorOf(0, 1, '')],
