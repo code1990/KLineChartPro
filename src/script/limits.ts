@@ -13,16 +13,27 @@ export const PINE_SCRIPT_LANGUAGE_VERSION = 6
 /** At most this many scripts per chart. Four scripts already allow 128 plots. */
 export const MAX_PINE_SCRIPTS = 4
 
-/** Maximum source size in UTF-8 bytes; mirrors `WORKER_LIMITS.maxSourceBytes`. */
+/** Maximum source size in UTF-8 bytes; mirrors `WORKER_LIMITS.sourceBytes`. */
 export const MAX_PINE_SCRIPT_SOURCE_BYTES = 16 * 1024
 
-/** Maximum bars per calculation; mirrors `WORKER_LIMITS.maxBars`. */
+/** Maximum bars per calculation; mirrors `WORKER_LIMITS.bars`. */
 export const MAX_PINE_SCRIPT_BARS = 2000
 
-/** Maximum top-level statements; mirrors `WORKER_LIMITS.maxStatements`. */
+/**
+ * Maximum statements at any depth; mirrors `WORKER_LIMITS.statements`.
+ *
+ * Any depth, not only the top level: a branch body is work the worker has to do,
+ * and a quota that looked only at the top level would let one `if` hide a
+ * thousand statements.
+ */
 export const MAX_PINE_SCRIPT_STATEMENTS = 128
 
-/** Maximum top-level `plot` calls; mirrors `WORKER_LIMITS.maxPlots`. */
+/**
+ * Maximum `plot` calls at any depth; mirrors `WORKER_LIMITS.plots`.
+ *
+ * A conditional plot is still an output slot, so the worker counts it wherever
+ * it is written.
+ */
 export const MAX_PINE_SCRIPT_PLOTS = 32
 
 /** Wall-clock budget for one calculation; mirrors `WORKER_LIMITS.timeoutMs`. */
