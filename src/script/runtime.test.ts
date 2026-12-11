@@ -1169,3 +1169,135 @@ describe('the I18.3 input and color contract over the wire', () => {
     expect(request.source).toContain('input.int(5, "N"')
   })
 })
+
+/**
+ * I18.4 over the Pro boundary.
+ *
+ * A deque lives entirely in core's private heap: no array reference reaches a
+ * `RunSuccess`, so Pro's protocol cannot see one and needs no new field. What only
+ * Pro can answer is whether a `//@version=5` script whose control flow mutates an
+ * array (a conditional `array.pop`, a `var` array reused across bars) crosses the
+ * worker boundary unchanged, is accepted as `ready`, and produces the same numbers
+ * on a second run — the page must not be able to inherit a heap from the previous
+ * calculation.
+ */
+describe('the I18.4 array contract over the wire', () => {
+  const SOURCE = [
+    '//@version=5',
+    "indicator('deque')",
+    'var window = array.new_int(0)',
+    'array.unshift(window, bar_index + 100)',
+    'popped = array.size(window) > 2 ? array.pop(window) : na',
+    'plot(array.size(window))',
+    'plot(array.get(window, 0))',
+    'plot(popped)',
+    ''
+  ].join('\n')
+
+  function barsOf (count: number): KLineData[] {
+    return Array.from({ length: count }, (_, index) => ({
+      timestamp: 1_700_000_000_000 + index * 60_000,
+      open: 10 + index,
+      high: 11 + index,
+      low: 9 + index,
+      close: 10.5 + index,
+      volume: 1
+    }))
+  }
+
+  function startI184 (): {
+    runtime: PineScriptRuntime
+    workers: FakeWorker[]
+    handle: PineScriptHandle
+    template: ReturnType<typeof createPineScriptTemplate>
+  } {
+    const workers: FakeWorker[] = []
+    const ready: PineScriptHandle[] = []
+    const compiled = compilePineScriptDeclarations([{ id: 'i184', languageVersion: 5, source: SOURCE, visible: true }])
+    if (!compiled.ok || compiled.scripts[0] === undefined) throw new Error('the I18.4 script failed to compile')
+    const runtime = createPineScriptRuntime({
+      createWorker: () => {
+        const worker = new FakeWorker()
+        workers.push(worker)
+        return worker
+      },
+      onScriptReady: handle => { ready.push(handle) }
+    })
+    runtimes.push(runtime)
+    runtime.apply([compiled.scripts[0]])
+    const probe = workers[0]?.last
+    workers[0]?.reply({
+      ...(resultOf(
+        [[null, null], [null, null], [null, null]],
+        ['plot_1', 'plot_2', 'plot_3']
+      ) as object),
+      id: probe?.id ?? ''
+    })
+    const handle = ready[0]
+    if (handle === undefined) throw new Error('the probe did not report the plot slots')
+    return { runtime, workers, handle, template: createPineScriptTemplate(handle.name, handle.shortName, handle.titles) }
+  }
+
+  test('the v5 deque reaches the worker verbatim, single quotes included', () => {
+    const h = startI184()
+    expect(h.workers[0]?.last.source).toBe(SOURCE)
+    expect(h.workers[0]?.last.source).toContain("indicator('deque')")
+    expect(h.workers[0]?.last.source).toContain('array.unshift')
+    expect(h.workers[0]?.last.source).toContain('array.pop')
+    // The profile travels with the request, not in the source: a v5 script is a
+    // v5 run, and core is the one that refuses a mismatch.
+    expect((h.workers[0]?.last as { languageProfile?: number }).languageProfile).toBe(5)
+  })
+
+  test('a result computed from a mutated array is accepted as ready', async () => {
+    const h = startI184()
+    const pending = h.template.calc(barsOf(2), { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({
+      kind: 'result',
+      id: request?.id ?? '',
+      result: {
+        ok: true,
+        barCount: 2,
+        metadata: { title: 'deque' },
+        plots: [
+          { title: 'plot_1', values: [1, 2] },
+          { title: 'plot_2', values: [100, 101] },
+          { title: 'plot_3', values: [null, null] }
+        ],
+        visuals: []
+      }
+    })
+    await pending
+    expect(h.runtime.getStatuses()[0]?.state).toBe('ready')
+    expect(h.runtime.getStatuses()[0]?.code).toBeUndefined()
+    expect(h.runtime.getStatuses()[0]?.message).toBeUndefined()
+  })
+
+  test('core answers the deque row by row and keeps the heap out of the payload', () => {
+    const parsed = parse(SOURCE)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const result = run(parsed.program, barsOf(4) as never)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // One head insert per bar, one tail pop once the window is 3 long.
+    expect(result.plots[0]?.values).toEqual([1, 2, 2, 2])
+    expect(result.plots[1]?.values).toEqual([100, 101, 102, 103])
+    expect(result.plots[2]?.values).toEqual([null, null, 100, 101])
+    expect(result.series.popped).toEqual([null, null, 100, 101])
+    expect(JSON.stringify(result)).not.toContain('ArrayRef')
+  })
+
+  test('a second calculation starts from an empty heap, not the previous one', () => {
+    const parsed = parse(SOURCE)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const first = run(parsed.program, barsOf(4) as never)
+    const second = run(parsed.program, barsOf(4) as never)
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) return
+    expect(second.plots[0]?.values).toEqual(first.plots[0]?.values)
+    expect(second.plots[2]?.values).toEqual(first.plots[2]?.values)
+  })
+})

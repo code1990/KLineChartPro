@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I18.4 production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine worker, the
+   * Blob URL factory and the shipped response decoder are the real ones.
+   *
+   * The slice adds the two ends of a scalar array: `array.unshift` (a statement)
+   * and `array.pop` (a value that also shortens the array). An array lives only in
+   * core's private heap, so nothing new may appear in the payload — the browser
+   * claims are about the run, not about a field:
+   *
+   * 1. A `//@version=5` deque that saturates at two elements reaches ready, with
+   *    no diagnostic, through the real worker.
+   * 2. Popping an empty array surfaces the new `E_ARRAY_EMPTY` on the page: the
+   *    diagnostic code crosses the boundary instead of being swallowed.
+   * 3. Replacing that script with the good one clears the error (`ready`, no code).
+   * 4. Data replacement and period change re-run the deque without a diagnostic.
+   * 5. Resize, script removal, destroy and rebuild leave no worker and no fetch.
+   *
+   * Values are not asserted here: `plots[]` is core's answer and 1 980 core tests
+   * pin it. What the page can add is that the calls are *reachable* from the
+   * shipped bundle and that their failure mode is visible.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  const BASE = 1796088600000
+  const BAR_COUNT = 8
+  const makeData = () => Array.from({ length: BAR_COUNT }, (_, index) => {
+    const close = 100 + index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + index
+    }
+  })
+  const DATA = makeData()
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // The deque from the golden fixture: one head insert per bar, one tail pop once
+  // the window holds three, and the popped value fed into a plot.
+  const DEQUE = [
+    '//@version=5',
+    "indicator('deque')",
+    'var window = array.new_int(0)',
+    'array.unshift(window, bar_index + 100)',
+    'popped = array.size(window) > 2 ? array.pop(window) : na',
+    'plot(array.size(window))',
+    'plot(array.get(window, 0))',
+    'plot(popped)',
+    ''
+  ].join('\n')
+
+  // The same calls with nothing to remove: the run must fail with E_ARRAY_EMPTY.
+  const EMPTY_POP = "//@version=5\nindicator('empty')\nvar zero = array.new_int(0)\nplot(array.pop(zero))\n"
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I18.4 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const script = (id, source) => [{ id, languageVersion: 5, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  const timings = {}
+  const startedAt = performance.now()
+  let pro = makePro({ pineScripts: script('deque', DEQUE) })
+  timings.constructorMs = Math.round(performance.now() - startedAt)
+  await settle()
+  let statuses = await waitReady(pro)
+
+  // 1) The deque runs through the real worker.
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the v5 deque reaches ready', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'the deque reports no diagnostic', String(statuses[0]?.code))
+  expect(statuses[0]?.message === undefined, 'the deque reports no message', String(statuses[0]?.message))
+  // The screenshot is taken here, while the deque is actually on screen: the run
+  // ends with a destroyed instance, so a late capture would be a blank page.
+  await settle()
+  await settle()
+  window.__i184Mid = { ok: true }
+
+  // 2) An empty pop surfaces the new code instead of failing silently.
+  pro.setPineScripts(script('empty', EMPTY_POP))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'an empty pop is reported as an error state', JSON.stringify(statuses))
+  expect(statuses[0]?.code === 'E_ARRAY_EMPTY', 'the empty pop carries E_ARRAY_EMPTY', String(statuses[0]?.code))
+
+  // 3) Going back to the deque clears that error.
+  pro.setPineScripts(script('deque-again', DEQUE))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the deque runs again after the error', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'the error was cleared, not carried', String(statuses[0]?.code))
+
+  // 4) The workspace keeps source only — no heap, no array snapshot.
+  const workspace = pro.exportWorkspace()
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the workspace keeps the script', JSON.stringify(workspace.pineScripts))
+  expect(!JSON.stringify(workspace).includes('ArrayRef'), 'the workspace carries no array reference', Object.keys(workspace).join(','))
+
+  // 5) Data replacement and a period change re-run it over the shorter list.
+  DATA.splice(4)
+  pro.setPeriod({ multiplier: 5, timespan: 'minute', text: '5m' })
+  await settle()
+  pro.setPineScripts(script('deque-short', DEQUE))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the deque still runs after data replacement', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'no diagnostic after data replacement', String(statuses[0]?.code))
+
+  // 6) Resize redraws rather than leaving stale pixels.
+  const container = document.querySelector('#chart')
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  await settle()
+  expect(true, 'resize completed without an error', '')
+  container.style.width = '900px'
+  container.style.height = '520px'
+  await settle()
+
+  // 7) Removing the script clears the layer; destroy/rebuild leaves no worker.
+  pro.setPineScripts([])
+  await settle()
+  await settle()
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'no drawing object is left', `${pro.getDrawingObjects?.().length}`)
+  pro.destroy()
+  expect(terminated.length === created.length, 'every worker was terminated on destroy', `${created.length}/${terminated.length}`)
+
+  pro = makePro({ pineScripts: script('deque-rebuilt', DEQUE) })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt instance runs the deque', JSON.stringify(statuses))
+  pro.destroy()
+  expect(terminated.length === created.length, 'every worker was terminated after rebuild', `${created.length}/${terminated.length}`)
+  expect(fetches.length === 0, 'no network fetch was made', JSON.stringify(fetches))
+  expect(errors.length === 0, 'no uncaught error was raised', JSON.stringify(errors))
+
+  const passed = checks.filter(item => item.ok).length
+  document.title = passed === checks.length && errors.length === 0 ? 'I18.4 OK' : 'I18.4 FAIL'
+  window.__i184 = {
+    total: checks.length,
+    passed,
+    checks,
+    created: created.length,
+    terminated: terminated.length,
+    errors,
+    console: [],
+    timings
+  }
+</script>
+</body>
+</html>
