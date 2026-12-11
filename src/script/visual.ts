@@ -55,6 +55,41 @@ export const PINE_VISUAL_LABEL_OVERLAY_NAME = '__pro_pine_label'
 export const PINE_VISUAL_SHAPE_OVERLAY_NAME = '__pro_pine_shape'
 
 /**
+ * Private overlay name of one box.
+ *
+ * A fifth template, and the only one that draws a `rect`: a rectangle needs two
+ * points and a bounding box, where a level needs one and a line needs a segment.
+ * It is also the only template whose paint can be a fill, so its styles are
+ * computed per overlay rather than fixed.
+ */
+export const PINE_VISUAL_BOX_OVERLAY_NAME = '__pro_pine_box'
+
+/**
+ * The border a box gets when the script named no colour.
+ *
+ * The same neutral the other four kinds use, so a box does not become the one
+ * figure with a colour nobody asked for. A script that wants a different border
+ * writes one; the interpreter carries it through as `#rrggbbaa`.
+ */
+export const PINE_VISUAL_BOX_BORDER_COLOR = '#9AA4B2'
+
+/**
+ * One canonical `#rrggbbaa` colour, as the CSS the canvas takes.
+ *
+ * The runtime stores a colour as eight lower-case hex digits with the alpha last,
+ * which is a CSS Colour 4 spelling but not one every canvas call accepts after a
+ * version bump. Converting here keeps that assumption in one place: `rgba()` is
+ * what `fillStyle` and `strokeStyle` have always taken.
+ */
+export function pineVisualColor (hex: string): string {
+  const red = Number.parseInt(hex.slice(1, 3), 16)
+  const green = Number.parseInt(hex.slice(3, 5), 16)
+  const blue = Number.parseInt(hex.slice(5, 7), 16)
+  const alpha = Number.parseInt(hex.slice(7, 9), 16) / 255
+  return `rgba(${red}, ${green}, ${blue}, ${Number(alpha.toFixed(3))})`
+}
+
+/**
  * Half the arm length of a cross, in pixels, per size the interpreter can name.
  *
  * Fixed numbers rather than a font-relative measure: a marker is drawn in pixel
@@ -287,6 +322,48 @@ export const PINE_VISUAL_SHAPE_TEMPLATE: OverlayTemplate = {
   }
 }
 
+/**
+ * The box template.
+ *
+ * Two points in, one `rect` figure out. The figure's origin is the top-left
+ * corner, so the template takes the smaller of the two x's and the smaller of the
+ * two y's — a script may write its corners in any order, and `box.new(3, 99, 0,
+ * 105)` is the same rectangle as `box.new(0, 105, 3, 99)`. The size is the
+ * distance between them, always positive for the same reason.
+ *
+ * A point Core could not project (an edge far outside the bar array) makes the
+ * whole figure absent rather than a rectangle at `NaN`: a missing drawing is
+ * honest, a mispositioned one is not. Nothing is clamped, because the snapshot
+ * describes the rectangle the script wrote and the pane's clipping is the only
+ * thing that decides visibility.
+ *
+ * Exported for the unit tests, for the same reason as the other four templates.
+ */
+export const PINE_VISUAL_BOX_TEMPLATE: OverlayTemplate = {
+  name: PINE_VISUAL_BOX_OVERLAY_NAME,
+  totalStep: 3,
+  lock: true,
+  createPointFigures: ({ coordinates }) => {
+    const first = coordinates[0]
+    const second = coordinates[1]
+    if (typeof first?.x !== 'number' || typeof first.y !== 'number') return []
+    if (typeof second?.x !== 'number' || typeof second.y !== 'number') return []
+    if (!Number.isFinite(first.x) || !Number.isFinite(first.y)) return []
+    if (!Number.isFinite(second.x) || !Number.isFinite(second.y)) return []
+    return [
+      {
+        type: 'rect',
+        attrs: {
+          x: Math.min(first.x, second.x),
+          y: Math.min(first.y, second.y),
+          width: Math.abs(second.x - first.x),
+          height: Math.abs(second.y - first.y)
+        }
+      }
+    ]
+  }
+}
+
 let registered = false
 /**
  * Registers the private template on the `klinecharts` module Pro itself uses.
@@ -301,6 +378,7 @@ export function registerPineVisualOverlay (): void {
   registerOverlay(PINE_VISUAL_LINE_TEMPLATE)
   registerOverlay(PINE_VISUAL_LABEL_TEMPLATE)
   registerOverlay(PINE_VISUAL_SHAPE_TEMPLATE)
+  registerOverlay(PINE_VISUAL_BOX_TEMPLATE)
   registered = true
 }
 
@@ -346,6 +424,35 @@ export function createPineVisualLineStyles (): DeepPartial<OverlayStyle> {
       color: PINE_VISUAL_HLINE_COLOR,
       size: 1,
       style: 'solid'
+    }
+  } as DeepPartial<OverlayStyle>
+}
+
+/**
+ * Styles of one box.
+ *
+ * The only figure whose paint depends on the payload. With no `bgColor` the box
+ * is an outline: `style: 'stroke'` and a transparent fill, which the core's rect
+ * draw skips outright rather than painting zero-alpha pixels. With one, it is a
+ * filled rectangle whose border is a separate colour — that is two style fields,
+ * which is exactly why the interpreter carries them as two optional values
+ * instead of one.
+ *
+ * The border falls back to the same neutral the other four kinds use, so a box
+ * the script did not colour is not the one drawing with an invented colour.
+ */
+export function createPineVisualBoxStyles (
+  borderColor?: string,
+  bgColor?: string
+): DeepPartial<OverlayStyle> {
+  const border = borderColor === undefined ? PINE_VISUAL_BOX_BORDER_COLOR : pineVisualColor(borderColor)
+  return {
+    rect: {
+      style: bgColor === undefined ? 'stroke' : 'stroke_fill',
+      color: bgColor === undefined ? 'transparent' : pineVisualColor(bgColor),
+      borderColor: border,
+      borderSize: 1,
+      borderStyle: 'solid'
     }
   } as DeepPartial<OverlayStyle>
 }
@@ -444,6 +551,25 @@ export function createPineVisualOverlay (visual: PineScriptVisual, groupId: stri
         { dataIndex: visual.x2, value: visual.y2 }
       ],
       styles: createPineVisualLineStyles()
+    }
+  }
+  if (visual.kind === 'box') {
+    // The same second gate a line's endpoints get. Either edge may lie outside
+    // the bar array — that is a rectangle drawn partly off-screen, and Core's own
+    // projection decides what to do with it — but a fractional index or a
+    // non-finite price is a payload this build never wrote.
+    if (!Number.isSafeInteger(visual.left) || !Number.isSafeInteger(visual.right)) return null
+    if (!Number.isFinite(visual.top) || !Number.isFinite(visual.bottom)) return null
+    return {
+      name: PINE_VISUAL_BOX_OVERLAY_NAME,
+      groupId,
+      paneId: 'candle_pane',
+      lock: true,
+      points: [
+        { dataIndex: visual.left, value: visual.top },
+        { dataIndex: visual.right, value: visual.bottom }
+      ],
+      styles: createPineVisualBoxStyles(visual.borderColor, visual.bgColor)
     }
   }
   if (visual.kind === 'shape') {

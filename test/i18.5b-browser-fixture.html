@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I18.5b production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine worker, the
+   * Blob URL factory and the shipped response decoder are the real ones.
+   *
+   * The slice adds the first *area* the page can draw: a `box` is a rectangle
+   * between two bar indices and two prices, and the first visual that carries a
+   * colour. What only a browser can answer is therefore geometry and paint:
+   *
+   * 1. A `//@version=6` box script reaches ready through the real worker with no
+   *    diagnostic, and paints one rectangle per live box.
+   * 2. A rectangle's width grows with the number of bars it spans, and its left
+   *    edge sits at the bar the script named.
+   * 3. The border of an uncoloured box is the shared neutral, and a box that
+   *    named `border_color` is painted in that colour instead.
+   * 4. `bgcolor` is a *fill*: the coloured box produces a fill call in the colour
+   *    it named, and the uncoloured one produces none at all.
+   * 5. `box.delete` removes exactly one rectangle, and a refused run leaves the
+   *    layer empty rather than keeping the previous drawing.
+   * 6. Nothing leaks: a box is not a user drawing, the Workspace stores source
+   *    only, resize repaints the same count at new pixels, data replacement
+   *    re-runs it, destroy and rebuild leave no worker, no fetch.
+   *
+   * The evidence is the intercepted canvas path. Candle bodies are rectangles
+   * too, which is why every count filters by the three colours this fixture's
+   * scripts can produce — the neutral, the red border and the green fill — and by
+   * `fill` versus `stroke`.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  /*
+   * A canvas does not store the string it is given: `strokeStyle`/`fillStyle`
+   * parse it and keep the *serialised* form, which is `#rrggbb` for an opaque
+   * colour and `rgba(r, g, b, a)` for a translucent one. Hand-written literals
+   * would therefore compare the fixture's spelling against the canvas's and fail
+   * on a product that is right, so every colour on both sides of a comparison
+   * goes through one throwaway swatch first and meets in the canvas's own form.
+   */
+  const swatch = document.createElement('canvas').getContext('2d')
+  const canonical = color => {
+    swatch.strokeStyle = '#000000'
+    swatch.strokeStyle = color
+    return String(swatch.strokeStyle).toLowerCase()
+  }
+
+  const rects = []
+  let pendingRect = null
+  let frame = 0
+  const canvasIds = new WeakMap()
+  let canvasSeq = 0
+  const canvasOf = context => {
+    let id = canvasIds.get(context.canvas)
+    if (id === undefined) { id = ++canvasSeq; canvasIds.set(context.canvas, id) }
+    return id
+  }
+  const proto = CanvasRenderingContext2D.prototype
+  const realClearRect = proto.clearRect
+  proto.clearRect = function (...args) {
+    frame++
+    pendingRect = null
+    return realClearRect.apply(this, args)
+  }
+  const realBeginPath = proto.beginPath
+  proto.beginPath = function () { pendingRect = null; return realBeginPath.call(this) }
+  const realRect = proto.rect
+  proto.rect = function (x, y, width, height) {
+    pendingRect = { x, y, width, height }
+    return realRect.call(this, x, y, width, height)
+  }
+  const realRoundRect = proto.roundRect
+  if (typeof realRoundRect === 'function') {
+    proto.roundRect = function (x, y, width, height, radii) {
+      pendingRect = { x, y, width, height }
+      return realRoundRect.call(this, x, y, width, height, radii)
+    }
+  }
+  const realStroke = proto.stroke
+  proto.stroke = function (...args) {
+    if (pendingRect !== null) {
+      rects.push({ ...pendingRect, paint: 'stroke', color: canonical(this.strokeStyle), frame, canvas: canvasOf(this) })
+      pendingRect = null
+    }
+    return realStroke.apply(this, args)
+  }
+  const realFill = proto.fill
+  proto.fill = function (...args) {
+    if (pendingRect !== null) {
+      rects.push({ ...pendingRect, paint: 'fill', color: canonical(this.fillStyle), frame, canvas: canvasOf(this) })
+      pendingRect = null
+    }
+    return realFill.apply(this, args)
+  }
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  // Anchored to the page's own clock: a fixture whose data lies outside the
+  // window the chart asks for never loads at all.
+  const BAR_COUNT = 120
+  const BASE = Math.floor((Date.now() - BAR_COUNT * 60000) / 60000) * 60000
+
+  // The three colours this fixture's two scripts can produce, expressed the way
+  // the interpreter names them — a hex string from `box.new` — and then read back
+  // in the canvas's serialised form, which is what the intercepts record.
+  const NEUTRAL = canonical('#9aa4b2')   // PINE_VISUAL_BOX_BORDER_COLOR
+  const RED = canonical('#ff0000')       // the fifth positional argument
+  const GREEN = canonical('#00ff0080')   // bgcolor: color.new(#00ff00, 50)
+
+  const makeData = () => Array.from({ length: BAR_COUNT }, (_, index) => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.1 * index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+  const DATA = makeData()
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    // `from`/`to` is the whole protocol: answering a narrow window with the whole
+    // list would append bars the chart did not ask for, and a wider canvas asks
+    // for a wider window.
+    getHistoryKLineData: async (_symbol, _period, from, to) =>
+      DATA.filter(bar => bar.timestamp >= from && bar.timestamp <= to).map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // Two rectangles over a fixed price band, so the geometry does not depend on
+  // where the data happens to be: the first spans ten bars, the second twenty,
+  // and only the second names a fill.
+  //
+  // The bars are the tail of the series on purpose. The chart opens scrolled to
+  // the right, so a box drawn at bar 0 would be painted off-screen — legally, and
+  // invisibly, which would leave the screenshot with nothing to confirm. Ten and
+  // twenty bars inside the visible sixty keep the 1:2 ratio the geometry check
+  // reads while staying where a human can see them.
+  const TWO = [
+    '//@version=6',
+    "indicator('zones')",
+    'var plain = box.new(85, 110, 95, 102)',
+    'var filled = box.new(99, 118, 119, 110, #ff0000, bgcolor=color.new(#00ff00, 50))',
+    'plot(close)',
+    ''
+  ].join('\n')
+
+  const DELETE_ONE = [
+    '//@version=6',
+    "indicator('zones')",
+    'var plain = box.new(85, 110, 95, 102)',
+    'var filled = box.new(99, 118, 119, 110, #ff0000, bgcolor=color.new(#00ff00, 50))',
+    'if bar_index == 2',
+    '    box.delete(plain)',
+    'plot(close)',
+    ''
+  ].join('\n')
+
+  // A rectangle made inside a call: the one refusal this slice owns that the page
+  // can show without a fixture-side assumption about a malformed payload.
+  const IN_FUNCTION = [
+    '//@version=6',
+    "indicator('bad')",
+    'f() =>',
+    '    box.new(0, 130, 10, 70)',
+    'plot(f() > 0 ? 1 : 0)',
+    ''
+  ].join('\n')
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I18.5b fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const script = (id, source) => [{ id, languageVersion: 6, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  /**
+   * The rectangles on screen, read from the newest frame that painted one.
+   *
+   * A frame is one `clearRect` and the paints that follow it, so the newest frame
+   * holding a box stroke is exactly what the canvas currently shows. Reading the
+   * whole log instead would add earlier layouts of the same rectangle — a resize
+   * can lay the chart out twice.
+   */
+  const boxes = () => {
+    const marks = rects.filter(rect => rect.paint === 'stroke' && (rect.color === NEUTRAL || rect.color === RED))
+    if (marks.length === 0) return { strokes: [], fills: [] }
+    const newest = marks.reduce((latest, rect) => (rect.frame > latest ? rect.frame : latest), -1)
+    return {
+      strokes: marks.filter(rect => rect.frame === newest),
+      fills: rects.filter(rect => rect.frame === newest && rect.paint === 'fill' && rect.color === GREEN)
+    }
+  }
+  const mark = () => rects.length
+  const paintedSince = from =>
+    rects.slice(from).filter(rect => rect.paint === 'stroke' && (rect.color === NEUTRAL || rect.color === RED)).length
+
+  const statusesOf = statuses => JSON.stringify(statuses)
+
+  let pro = makePro({ pineScripts: script('two', TWO) })
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0]?.state === 'ready', 'the box script runs', statusesOf(statuses))
+  expect(statuses[0]?.code === undefined, 'no diagnostic for a legal box script', String(statuses[0]?.code))
+  await settle()
+
+  // 1) Two rectangles, one of each colour, and the fill only on the painted one.
+  const first = boxes()
+  expect(first.strokes.length === 2, 'two live boxes paint two rectangles', `${first.strokes.length} strokes`)
+  expect(first.strokes.every(rect => rect.width > 0 && rect.height > 0), 'a rectangle has a positive size', JSON.stringify(first.strokes.map(rect => [rect.width, rect.height])))
+  expect(first.strokes.some(rect => rect.color === NEUTRAL) && first.strokes.some(rect => rect.color === RED), 'the border colour is the one each box named', JSON.stringify(first.strokes.map(rect => rect.color)))
+  expect(first.fills.length === 1, 'only the box that named bgcolor is filled', `${first.fills.length} fills`)
+  expect(first.fills.every(rect => rect.color === GREEN), 'the fill is the colour the script named', JSON.stringify(first.fills.map(rect => rect.color)))
+
+  // 2) Geometry: the second box spans twice the bars, and starts to the right.
+  const neutral = first.strokes.find(rect => rect.color === NEUTRAL)
+  const red = first.strokes.find(rect => rect.color === RED)
+  const ratio = neutral !== undefined && red !== undefined && neutral.width > 0 ? red.width / neutral.width : 0
+  expect(ratio > 1.8 && ratio < 2.2, 'a rectangle twenty bars wide is twice one ten bars wide', `${ratio.toFixed(2)}`)
+  expect(red !== undefined && neutral !== undefined && red.x > neutral.x, 'the second box starts further right', `${neutral?.x} -> ${red?.x}`)
+  // The screenshot is taken here, while both boxes are on screen — and it is
+  // taken *here*, not later: the harness holds the page at this point until it
+  // releases the gate, so the file on disk is this state rather than whatever the
+  // next step happened to overwrite it with.
+  window.__i185bMid = { strokes: first.strokes.length, fills: first.fills.length, colors: first.strokes.map(rect => rect.color) }
+  await new Promise(resolve => {
+    const poll = () => (window.__i185bResume === true ? resolve() : setTimeout(poll, 50))
+    poll()
+  })
+  await settle()
+
+  // 3) Delete removes one rectangle; the other keeps its place and colour.
+  const beforeDelete = mark()
+  pro.setPineScripts(script('delete', DELETE_ONE))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a script that deletes a box runs', statusesOf(statuses))
+  await settle()
+  const afterDelete = boxes()
+  expect(afterDelete.strokes.length === 1, 'one delete leaves one rectangle', `${afterDelete.strokes.length} strokes`)
+  expect(afterDelete.strokes[0]?.color === RED, 'the survivor is the one that was not deleted', String(afterDelete.strokes[0]?.color))
+  expect(afterDelete.fills.length === 1, 'the survivor keeps its fill', `${afterDelete.fills.length} fills`)
+
+  // 4) A refused run clears the layer instead of keeping the last drawing.
+  const beforeError = mark()
+  pro.setPineScripts(script('bad', IN_FUNCTION))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'a box made inside a call fails', statusesOf(statuses))
+  expect(String(statuses[0]?.code ?? '') === 'E_BOX_ESCAPE', 'the refusal is the frame escape', String(statuses[0]?.code))
+  await settle()
+  expect(paintedSince(beforeError) === 0, 'a refused run paints no rectangle', `${paintedSince(beforeError)} strokes`)
+
+  // 5) The legal script comes back, and a box is not a user drawing.
+  pro.setPineScripts(script('two-again', TWO))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the box script runs again after the error', statusesOf(statuses))
+  await settle()
+  const again = boxes()
+  expect(again.strokes.length === 2, 'both rectangles are back', `${again.strokes.length} strokes`)
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'a box is not a user drawing', `${pro.getDrawingObjects?.().length} drawings`)
+  const drawingExport = pro.exportDrawingObjects ? pro.exportDrawingObjects() : []
+  expect(Array.isArray(drawingExport) && drawingExport.length === 0, 'the drawing export carries no box', JSON.stringify(drawingExport).slice(0, 80))
+
+  // 6) The workspace keeps source only: no coordinates, no heap reference.
+  const workspace = pro.exportWorkspace()
+  const serialized = JSON.stringify(workspace)
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the workspace keeps the script', JSON.stringify(workspace.pineScripts).slice(0, 80))
+  expect(!serialized.includes('"kind":"box"') && !serialized.includes('BoxRef'), 'the workspace carries no box snapshot', serialized.slice(0, 120))
+
+  // 7) Resize repaints at new pixels, and the round trip puts them back.
+  const firstX = neutral?.x ?? 0
+  const container = document.querySelector('#chart')
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  const resized = boxes()
+  expect(resized.strokes.length === 2, 'a resize keeps both rectangles', `${resized.strokes.length} strokes`)
+  expect(resized.strokes.some(rect => Math.abs(rect.x - firstX) > 1), 'a resize moves the rectangles with the bars', `${firstX} -> ${resized.strokes[0]?.x}`)
+  container.style.width = '1800px'
+  container.style.height = '520px'
+  await settle()
+  const wider = boxes()
+  expect(wider.strokes.length === 2, 'a wider canvas keeps both rectangles', `${wider.strokes.length} strokes`)
+  expect(wider.strokes.some(rect => (neutral === undefined ? false : rect.width > neutral.width)), 'a wider canvas spreads a fixed bar span over more pixels', `${neutral?.width} -> ${wider.strokes[0]?.width}`)
+  container.style.width = '900px'
+  container.style.height = '520px'
+  await settle()
+
+  // 8) Data replacement re-runs it; removing the script clears the layer.
+  DATA.splice(60)
+  pro.setPeriod({ multiplier: 5, timespan: 'minute', text: '5m' })
+  await settle()
+  pro.setPineScripts(script('short', TWO))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the box script still runs after data replacement', statusesOf(statuses))
+  expect(statuses[0]?.code === undefined, 'no diagnostic after data replacement', String(statuses[0]?.code))
+  const beforeRemoval = mark()
+  pro.setPineScripts([])
+  await settle()
+  expect(paintedSince(beforeRemoval) === 0, 'removing the script clears every rectangle', `${paintedSince(beforeRemoval)} strokes`)
+
+  // 9) Destroy leaves no worker behind, and a rebuilt instance draws again.
+  pro.destroy()
+  expect(terminated.length === created.length, 'every worker was terminated on destroy', `${created.length}/${terminated.length}`)
+  pro = makePro({ pineScripts: script('rebuilt', TWO) })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt instance runs the box script', statusesOf(statuses))
+  await settle()
+  expect(boxes().strokes.length === 2, 'the rebuilt instance paints both rectangles', `${boxes().strokes.length} strokes`)
+  pro.destroy()
+
+  expect(fetches.length === 0, 'no network request was made', JSON.stringify(fetches).slice(0, 80))
+  expect(errors.length === 0, 'no uncaught error reached the page', JSON.stringify(errors).slice(0, 120))
+
+  const failed = checks.filter(check => !check.ok)
+  document.title = failed.length === 0 ? 'I18.5b OK' : `I18.5b FAIL ${failed.length}`
+  window.__i185b = { passed: failed.length === 0, checks, errors, created: created.length, terminated: terminated.length, fetches: fetches.length }
+</script>
+</body>
+</html>

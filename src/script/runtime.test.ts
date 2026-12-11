@@ -1312,6 +1312,148 @@ describe('the I18.4 array contract over the wire', () => {
  * core in the third test — the page must not be inventing markers the interpreter
  * would not have produced.
  */
+describe('the I18.5b box contract over the wire', () => {
+  const SOURCE = [
+    '//@version=6',
+    "indicator('zones', overlay=true)",
+    'var outer = box.new(0, 15, 3, 9, border_color=#ff0000, bgcolor=color.new(#00ff00, 40))',
+    'var inner = box.new(1, 13, 2, 11)',
+    'if bar_index == 2',
+    '    box.delete(outer)',
+    'plot(close)',
+    ''
+  ].join('\n')
+
+  function barsOf (count: number): KLineData[] {
+    return Array.from({ length: count }, (_, index) => ({
+      timestamp: 1_700_000_000_000 + index * 60_000,
+      open: 10 + index,
+      high: 12 + index,
+      low: 9 + index,
+      close: 10.5 + index,
+      volume: 1
+    }))
+  }
+
+  function startI185b (): {
+    runtime: PineScriptRuntime
+    workers: FakeWorker[]
+    handle: PineScriptHandle
+    template: ReturnType<typeof createPineScriptTemplate>
+  } {
+    const workers: FakeWorker[] = []
+    const ready: PineScriptHandle[] = []
+    const compiled = compilePineScriptDeclarations([{ id: 'i185b', languageVersion: 6, source: SOURCE, visible: true }])
+    if (!compiled.ok || compiled.scripts[0] === undefined) throw new Error('the I18.5b script failed to compile')
+    const runtime = createPineScriptRuntime({
+      createWorker: () => {
+        const worker = new FakeWorker()
+        workers.push(worker)
+        return worker
+      },
+      onScriptReady: handle => { ready.push(handle) }
+    })
+    runtimes.push(runtime)
+    runtime.apply([compiled.scripts[0]])
+    const probe = workers[0]?.last
+    // The probe runs on two synthetic bars, so its answer must be two slots long.
+    workers[0]?.reply({ ...(resultOf([[null, null]], ['plot_1']) as object), id: probe?.id ?? '' })
+    const handle = ready[0]
+    if (handle === undefined) throw new Error('the probe did not report the plot slots')
+    return { runtime, workers, handle, template: createPineScriptTemplate(handle.name, handle.shortName, handle.titles) }
+  }
+
+  const rectangle = (overrides: Record<string, unknown> = {}): unknown => ({
+    kind: 'box',
+    index: 0,
+    left: 1,
+    top: 13,
+    right: 2,
+    bottom: 11,
+    ...overrides
+  })
+
+  test('the source reaches the worker verbatim, colours and named bgcolor included', () => {
+    const h = startI185b()
+    expect(h.workers[0]?.last.source).toBe(SOURCE)
+    expect(h.workers[0]?.last.source).toContain('border_color=#ff0000')
+    expect(h.workers[0]?.last.source).toContain('bgcolor=color.new(#00ff00, 40)')
+    expect((h.workers[0]?.last as { languageProfile?: number }).languageProfile).toBe(6)
+  })
+
+  test('a result carrying a box is accepted, and the page keeps the colours it was given', async () => {
+    const h = startI185b()
+    const pending = h.template.calc(barsOf(2), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({
+      ...(resultOf([[10.5, 11.5]], ['plot_1'], [
+        rectangle({ borderColor: '#ff0000ff', bgColor: '#00ff0099' })
+      ]) as object),
+      id: h.workers[0].last.id
+    })
+    await pending
+    expect(h.runtime.getStatuses()[0]?.state).toBe('ready')
+    expect(h.runtime.getStatuses()[0]?.code).toBeUndefined()
+    // Absent colours stay absent: "the script named none" is the template's own
+    // default, not a colour the page has to invent here.
+    expect(h.runtime.getVisuals('i185b')).toEqual([
+      { kind: 'box', index: 0, left: 1, top: 13, right: 2, bottom: 11, borderColor: '#ff0000ff', bgColor: '#00ff0099' }
+    ])
+  })
+
+  test('a colourless box is a box too, and keeps both colour fields absent', async () => {
+    // The optional-key rule is what this pins: a rectangle that named no colour
+    // must not be mistaken for a payload missing a field. It is the common case —
+    // every `box.new` with four arguments looks like this.
+    const h = startI185b()
+    const pending = h.template.calc(barsOf(2), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({
+      ...(resultOf([[10.5, 11.5]], ['plot_1'], [rectangle()]) as object),
+      id: h.workers[0].last.id
+    })
+    await pending
+    expect(h.runtime.getStatuses()[0]?.state).toBe('ready')
+    expect(h.runtime.getVisuals('i185b')).toEqual([
+      { kind: 'box', index: 0, left: 1, top: 13, right: 2, bottom: 11 }
+    ])
+  })
+
+  test('core puts the box first and keeps every coordinate as written', () => {
+    const parsed = parse(SOURCE)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const result = run(parsed.program, barsOf(4) as never)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // The four-argument box inside bar 2 is the survivor; the coloured one was
+    // deleted, so the list is one entry numbered 0 even though two were created.
+    expect(result.visuals.map(visual => [visual.kind, visual.index])).toEqual([['box', 0]])
+    expect(result.visuals[0]).toMatchObject({ left: 1, top: 13, right: 2, bottom: 11 })
+    expect(JSON.stringify(result)).not.toContain('BoxRef')
+  })
+
+  test('a box payload this build never wrote is refused before it is drawn', async () => {
+    const malformed: unknown[][] = [
+      // a fractional bar index
+      [rectangle({ left: 0.5 })],
+      // a six-digit colour: Core only writes the eight-digit spelling
+      [rectangle({ borderColor: '#ff0000' })],
+      // a key no writer produces
+      [rectangle({ colour: '#ff0000' })],
+      // a missing edge
+      [{ kind: 'box', index: 0, left: 1, top: 13, right: 2 }],
+      // a fill that is a word rather than a colour
+      [rectangle({ bgColor: 'green' })]
+    ]
+    for (const visuals of malformed) {
+      const h = startI185b()
+      const pending = h.template.calc(barsOf(2), { extendData: h.handle.token } as never)
+      h.workers[0]?.reply({ ...(resultOf([[1, 2]], ['plot_1'], visuals) as object), id: h.workers[0].last.id })
+      await pending
+      expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
+    }
+  })
+})
+
 describe('the I18.5a marker contract over the wire', () => {
   const SOURCE = [
     '//@version=5',

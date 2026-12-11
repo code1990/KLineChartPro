@@ -77,7 +77,41 @@ export interface PineScriptLineVisual {
   y2: number
 }
 
+/**
+ * One rectangle that was still alive when the run ended.
+ *
+ * A snapshot like a line or a label, and the first visual that carries colour.
+ * `left`/`right` are bar indices — the same integers `PineScriptLineVisual` uses,
+ * so they are `dataIndex` values as written — and `top`/`bottom` are prices.
+ * Neither edge is clamped: a rectangle the script drew partly off-screen is
+ * described exactly as it was written, and the pane's own clipping decides what
+ * is visible. Clamping here would make the page disagree with the run.
+ *
+ * The two colours are optional and each is a canonical `#rrggbbaa` string. An
+ * absent field is not "transparent" — it is "the script did not ask", which the
+ * template answers with the same neutral the other figures use. Because core
+ * refuses `na`, there is no third state to interpret.
+ */
+export interface PineScriptBoxVisual {
+  kind: 'box'
+  /** Position in `visuals`; boxes come first, so this is a stable prefix. */
+  index: number
+  /** Bar index of the left edge, as written. */
+  left: number
+  /** Price of the top edge. */
+  top: number
+  /** Bar index of the right edge, as written. */
+  right: number
+  /** Price of the bottom edge. */
+  bottom: number
+  /** Present only when the source named `border_color`. */
+  borderColor?: string
+  /** Present only when the source named `bgcolor`. */
+  bgColor?: string
+}
+
 export type PineScriptVisual =
+  | PineScriptBoxVisual
   | PineScriptHlineVisual
   | PineScriptLabelVisual
   | PineScriptLineVisual

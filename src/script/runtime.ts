@@ -204,6 +204,11 @@ const SHAPE_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'ti
 const SHAPE_VISUAL_OPTIONAL_KEYS: readonly string[] = Object.freeze(['size'])
 /** The five sizes Core can name; `auto` never reaches the wire. */
 const SHAPE_SIZES: ReadonlySet<string> = new Set(['tiny', 'small', 'normal', 'large', 'huge'])
+const BOX_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'left', 'top', 'right', 'bottom'])
+/** The two colours a box may omit: absent means "the template's own colour". */
+const BOX_VISUAL_OPTIONAL_KEYS: readonly string[] = Object.freeze(['borderColor', 'bgColor'])
+/** The one colour spelling Core writes: eight lower-case hex digits. */
+const COLOR_PATTERN = /^#[0-9a-f]{8}$/
 
 /** Whether a record carries exactly `keys` as its own enumerable keys. */
 function hasOnlyKeys (value: Record<string, unknown>, keys: readonly string[]): boolean {
@@ -675,6 +680,39 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
         }
         if (typeof size !== 'string' || !SHAPE_SIZES.has(size)) return null
         visuals.push({ kind: 'shape', index, title, size: size as PineScriptShapeVisual['size'], values: series })
+        continue
+      }
+      if (kind === 'box') {
+        if (!hasKeysWithin(raw, BOX_VISUAL_KEYS, BOX_VISUAL_OPTIONAL_KEYS)) return null
+        const left = raw['left']
+        const top = raw['top']
+        const right = raw['right']
+        const bottom = raw['bottom']
+        // The same two gates a line's endpoints get: a bar index names a bar
+        // exactly, a price only has to be finite. Either edge may lie outside the
+        // bar array — that is a rectangle the script drew partly off-screen, not a
+        // malformed payload, and clamping it here would move the drawing.
+        if (typeof left !== 'number' || !Number.isSafeInteger(left)) return null
+        if (typeof right !== 'number' || !Number.isSafeInteger(right)) return null
+        if (typeof top !== 'number' || !Number.isFinite(top)) return null
+        if (typeof bottom !== 'number' || !Number.isFinite(bottom)) return null
+        const borderColor = raw['borderColor']
+        const bgColor = raw['bgColor']
+        // A colour is either absent or the canonical spelling. `undefined` passes
+        // the second test only when the key is absent, which is exactly the case
+        // that means "the script did not name one".
+        if (borderColor !== undefined && (typeof borderColor !== 'string' || !COLOR_PATTERN.test(borderColor))) return null
+        if (bgColor !== undefined && (typeof bgColor !== 'string' || !COLOR_PATTERN.test(bgColor))) return null
+        visuals.push({
+          kind: 'box',
+          index,
+          left,
+          top,
+          right,
+          bottom,
+          ...(borderColor === undefined ? {} : { borderColor }),
+          ...(bgColor === undefined ? {} : { bgColor })
+        })
         continue
       }
       if (kind === 'line') {

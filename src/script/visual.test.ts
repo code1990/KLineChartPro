@@ -9,6 +9,9 @@
 import { describe, expect, test } from 'vitest'
 
 import {
+  PINE_VISUAL_BOX_BORDER_COLOR,
+  PINE_VISUAL_BOX_OVERLAY_NAME,
+  PINE_VISUAL_BOX_TEMPLATE,
   PINE_VISUAL_GROUP_PREFIX,
   PINE_VISUAL_HLINE_COLOR,
   PINE_VISUAL_HLINE_TEMPLATE,
@@ -23,6 +26,7 @@ import {
   PINE_VISUAL_SHAPE_RADII,
   PINE_VISUAL_SHAPE_TEMPLATE,
   createPineShapeOverlays,
+  createPineVisualBoxStyles,
   createPineVisualLabelStyles,
   createPineVisualLineStyles,
   createPineVisualOverlay,
@@ -30,10 +34,11 @@ import {
   createPineVisualShapeStyles,
   createPineVisualStyles,
   isPineVisualGroup,
+  pineVisualColor,
   pineVisualGroupId,
   withoutPineVisuals
 } from './visual'
-import type { PineScriptShapeVisual, PineScriptVisual } from './protocol'
+import type { PineScriptBoxVisual, PineScriptShapeVisual, PineScriptVisual } from './protocol'
 
 const level = (price: number | null, index = 0, title = 'level'): PineScriptVisual => ({
   kind: 'hline',
@@ -70,6 +75,23 @@ const marker = (
   title,
   ...(size === undefined ? {} : { size }),
   values
+})
+
+const rectangle = (
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+  index = 0,
+  colours: Pick<PineScriptBoxVisual, 'borderColor' | 'bgColor'> = {}
+): PineScriptBoxVisual => ({
+  kind: 'box',
+  index,
+  left,
+  top,
+  right,
+  bottom,
+  ...colours
 })
 
 describe('group identity', () => {
@@ -530,22 +552,114 @@ describe('a marker', () => {
     expect(styles.line).toMatchObject({ color: PINE_VISUAL_HLINE_COLOR, size: 1, style: 'solid' })
   })
 
-  test('four kinds coexist in one layer, each with its own template', () => {
+  test('five kinds coexist in one layer, each with its own template', () => {
     const overlays = createPineVisualOverlays(
       [
-        level(50, 0, 'level'),
-        marker([100], 1, 'highs'),
-        segment(0, 100, 1, 101, 2),
-        anchor(2, 102, 'entry', 3)
+        rectangle(0, 105, 2, 99, 0),
+        level(50, 1, 'level'),
+        marker([100], 2, 'highs'),
+        segment(0, 100, 1, 101, 3),
+        anchor(2, 102, 'entry', 4)
       ],
       'g'
     )
     expect(overlays.map(overlay => overlay.name)).toEqual([
+      PINE_VISUAL_BOX_OVERLAY_NAME,
       PINE_VISUAL_OVERLAY_NAME,
       PINE_VISUAL_SHAPE_OVERLAY_NAME,
       PINE_VISUAL_LINE_OVERLAY_NAME,
       PINE_VISUAL_LABEL_OVERLAY_NAME
     ])
     expect(overlays.every(overlay => overlay.groupId === pineVisualGroupId('g'))).toBe(true)
+  })
+})
+
+describe('the I18.5b box figure', () => {
+  const figuresOf = (
+    coordinates: Array<{ x: number, y: number } | undefined>
+  ): Array<{ attrs: { x: number, y: number, width: number, height: number } }> =>
+    PINE_VISUAL_BOX_TEMPLATE.createPointFigures?.({
+      overlay: { extendData: { label: 'r', index: 0 } },
+      coordinates,
+      bounding: { width: 900, height: 500 }
+    } as never) as Array<{ attrs: { x: number, y: number, width: number, height: number } }>
+
+  test('two points become one rectangle with a positive size', () => {
+    const figures = figuresOf([{ x: 100, y: 40 }, { x: 220, y: 160 }])
+    expect(figures).toHaveLength(1)
+    expect(figures[0]?.attrs).toEqual({ x: 100, y: 40, width: 120, height: 120 })
+  })
+
+  test('the corners may be written in any order', () => {
+    // `box.new(3, 99, 0, 105)` is the same rectangle as `box.new(0, 105, 3, 99)`,
+    // so the template takes the smaller corner and a positive extent rather than
+    // drawing a rect with a negative width.
+    const figures = figuresOf([{ x: 220, y: 160 }, { x: 100, y: 40 }])
+    expect(figures[0]?.attrs).toEqual({ x: 100, y: 40, width: 120, height: 120 })
+  })
+
+  test('a point Core could not project draws nothing', () => {
+    // An edge outside the bar array is a rectangle drawn partly off-screen; the
+    // projection may still answer it. A missing or non-finite coordinate is a
+    // different thing, and a rectangle at NaN would be worse than no rectangle.
+    expect(figuresOf([{ x: 100, y: 40 }, undefined])).toEqual([])
+    expect(figuresOf([{ x: 100, y: 40 }, { x: Number.NaN, y: 160 }])).toEqual([])
+    expect(figuresOf([undefined, { x: 100, y: 40 }])).toEqual([])
+  })
+
+  test('the canonical colour becomes the CSS the canvas takes', () => {
+    expect(pineVisualColor('#ff0000ff')).toBe('rgba(255, 0, 0, 1)')
+    expect(pineVisualColor('#00ff0080')).toBe('rgba(0, 255, 0, 0.502)')
+    expect(pineVisualColor('#00000000')).toBe('rgba(0, 0, 0, 0)')
+    expect(pineVisualColor('#9aa4b2ff')).toBe('rgba(154, 164, 178, 1)')
+  })
+
+  test('no colours means an outline in the shared neutral', () => {
+    // The absence of `bgColor` is not "transparent fill" as a colour: the rect
+    // draw skips the fill entirely, which is why the style is `stroke`.
+    const styles = createPineVisualBoxStyles() as { rect: Record<string, unknown> }
+    expect(styles.rect['style']).toBe('stroke')
+    expect(styles.rect['color']).toBe('transparent')
+    expect(styles.rect['borderColor']).toBe(PINE_VISUAL_BOX_BORDER_COLOR)
+    expect(styles.rect['borderSize']).toBe(1)
+  })
+
+  test('a fill turns the same rectangle into a filled figure', () => {
+    const styles = createPineVisualBoxStyles('#ff0000ff', '#00ff0080') as { rect: Record<string, unknown> }
+    expect(styles.rect['style']).toBe('stroke_fill')
+    expect(styles.rect['color']).toBe('rgba(0, 255, 0, 0.502)')
+    expect(styles.rect['borderColor']).toBe('rgba(255, 0, 0, 1)')
+  })
+
+  test('one entry is one overlay, unlike a marker series', () => {
+    const overlays = createPineVisualOverlays(
+      [rectangle(0, 105, 2, 99, 0), rectangle(3, 104, 5, 100, 1)],
+      'g'
+    )
+    expect(overlays).toHaveLength(2)
+    expect(overlays.map(overlay => overlay.name)).toEqual([
+      PINE_VISUAL_BOX_OVERLAY_NAME,
+      PINE_VISUAL_BOX_OVERLAY_NAME
+    ])
+    expect(overlays[0]?.points).toEqual([
+      { dataIndex: 0, value: 105 },
+      { dataIndex: 2, value: 99 }
+    ])
+  })
+
+  test('a box the payload coloured carries those colours into its styles', () => {
+    const [overlay] = createPineVisualOverlays(
+      [rectangle(0, 105, 2, 99, 0, { borderColor: '#ff0000ff', bgColor: '#00ff0080' })],
+      'g'
+    )
+    const styles = overlay?.styles as { rect: Record<string, unknown> }
+    expect(styles.rect['style']).toBe('stroke_fill')
+    expect(styles.rect['color']).toBe('rgba(0, 255, 0, 0.502)')
+  })
+
+  test('a box is not a user drawing and never enters the exported layer', () => {
+    const overlays = createPineVisualOverlays([rectangle(0, 105, 2, 99, 0)], 'g')
+    expect(withoutPineVisuals(overlays as Array<{ groupId?: string }>)).toEqual([])
+    expect(overlays.every(overlay => overlay.lock === true)).toBe(true)
   })
 })
