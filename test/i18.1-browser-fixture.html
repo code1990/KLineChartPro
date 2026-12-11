@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I18.1 production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine v6 worker, the
+   * Blob URL factory and the shipped plot decoder are all the real ones.
+   *
+   * I18.1 adds no DTO field: the signals are two ordinary numeric plots. What has
+   * to be shown is that they reach the canvas and that the canvas tracks the run:
+   *
+   * 1. **The two plots paint.** A script with no plot leaves only the candles; the
+   *    baseline adds two lines, so the pixels must differ. The comparison runs on
+   *    one chart with one bar list, so the only difference is the overlay.
+   * 2. **The tolerance changes the picture.** Tightening it to 0.1% removes the
+   *    two "nearly equal" signals (bar 11 and bar 10) and keeps only the exactly
+   *    equal pair at bar 23, so a second, different picture is expected.
+   * 3. **A refused run clears the layer.** A per-bar pivot strength is still
+   *    refused with `E_INVALID_ARGUMENT`, and the canvas must return to the
+   *    no-plot picture rather than keep the previous lines.
+   * 4. **Data replacement re-runs the script.** Dropping two bars changes the
+   *    picture and leaves the script ready.
+   * 5. **Nothing leaks.** The signals are not user drawings, the workspace stores
+   *    only the source, resize redraws, and destroy/rebuild leaves no worker.
+   *
+   * The pixel fingerprint is a sampled FNV hash over every canvas: it is not a
+   * geometric assertion, only an equality/inequality witness, and the bar list is
+   * held fixed wherever two pictures are compared.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+
+  const HIGHS = [18, 19, 19.5, 20, 19.4, 18.8, 19, 19.8, 20, 20.25, 19.9, 19.2, 18.6, 19, 19.75, 19.85, 19.4, 19.1, 18.9, 19.2, 19.5, 19.85, 19.5, 19.2]
+  const LOWS = [12, 11, 10.5, 10, 10.4, 11, 10.8, 10.4, 10.125, 10.3, 10.9, 11.4, 11.6, 11, 10.7, 10.4, 10.6, 11.2, 11.5, 11.1, 10.8, 10.4, 10.7, 11.2]
+  const BASE = 1700006400000
+
+  const DATA = HIGHS.map((high, index) => {
+    const low = LOWS[index]
+    const mid = (high + low) / 2
+    return {
+      timestamp: BASE + index * 60000,
+      open: mid,
+      high,
+      low,
+      close: mid,
+      volume: 1000 + index
+    }
+  })
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // A plot that never paints: Pro refuses to register a script with no outputs at
+  // all, so the "candles only" reference has to declare one empty slot.
+  const EMPTY =
+    '//@version=6\nindicator("Empty")\nplot(na)\n'
+
+  const BASELINE_DEFAULTS =
+    '//@version=6\n' +
+    'indicator("Equal High / Equal Low")\n' +
+    'leftBars = input.int(2, "Left bars")\n' +
+    'rightBars = input.int(2, "Right bars")\n' +
+    'tolerancePct = input.float(1.25, "Tolerance %")\n' +
+    'var float prevHigh = na\n' +
+    'var float prevLow = na\n' +
+    'pivotHigh = ta.pivothigh(high, leftBars, rightBars)\n' +
+    'pivotLow = ta.pivotlow(low, leftBars, rightBars)\n' +
+    'equalHigh = na\n' +
+    'equalLow = na\n' +
+    'if not na(pivotHigh)\n' +
+    '    if not na(prevHigh) and prevHigh != 0 and math.abs((pivotHigh - prevHigh) / prevHigh) * 100 <= tolerancePct\n' +
+    '        equalHigh := pivotHigh\n' +
+    '    prevHigh := pivotHigh\n' +
+    'if not na(pivotLow)\n' +
+    '    if not na(prevLow) and prevLow != 0 and math.abs((pivotLow - prevLow) / prevLow) * 100 <= tolerancePct\n' +
+    '        equalLow := pivotLow\n' +
+    '    prevLow := pivotLow\n' +
+    'plot(equalHigh, title="EQH")\n' +
+    'plot(equalLow, title="EQL")\n'
+
+  // The same script with a tolerance of 0.1%: only the exactly equal pair survives.
+  const BASELINE_TIGHT = BASELINE_DEFAULTS.replace('input.float(1.25, "Tolerance %")', 'input.float(0.1, "Tolerance %")')
+
+  const FAILED_STRENGTH =
+    '//@version=6\nindicator("FailedStrength")\n' +
+    'strength = bar_index\n' +
+    'x = ta.pivothigh(high, strength, 1)\n' +
+    'plot(x)\n'
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I18.1 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const script = (id, source) => [{ id, languageVersion: 6, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  /** A sampled FNV-1a over every canvas pixel: equality witness, not geometry. */
+  const digest = () => {
+    let hash = 2166136261
+    for (const canvas of document.querySelectorAll('canvas')) {
+      if (canvas.width === 0 || canvas.height === 0) continue
+      const context = canvas.getContext('2d')
+      if (context === null) continue
+      let data
+      try {
+        data = context.getImageData(0, 0, canvas.width, canvas.height).data
+      } catch {
+        continue
+      }
+      for (let index = 0; index < data.length; index += 401) {
+        hash ^= data[index]
+        hash = Math.imul(hash, 16777619) >>> 0
+      }
+    }
+    return hash
+  }
+
+  const timings = {}
+  const startedAt = performance.now()
+  let pro = makePro({ pineScripts: script('empty', EMPTY) })
+  timings.constructorMs = Math.round(performance.now() - startedAt)
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the plot-less script reaches ready', JSON.stringify(statuses))
+  await settle()
+  const emptyPicture = digest()
+
+  // 1) The baseline adds two lines to the same candles.
+  const baselineMark = performance.now()
+  pro.setPineScripts(script('baseline', BASELINE_DEFAULTS))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the baseline reaches ready', JSON.stringify(statuses))
+  await settle()
+  timings.settleMs = Math.round(performance.now() - baselineMark)
+  const baselinePicture = digest()
+  expect(baselinePicture !== emptyPicture, 'the two signals paint something the candles alone do not', `${baselinePicture} vs ${emptyPicture}`)
+
+  // The DOM legend is informational only: it may name the plots, and that is a
+  // nicer witness than a hash, but the hash already covers the pixels.
+  const legendText = document.body.innerText
+
+  // 2) A tighter tolerance removes the near-equal hits, so the picture changes.
+  pro.setPineScripts(script('tight', BASELINE_TIGHT))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the tight-tolerance baseline reaches ready', JSON.stringify(statuses))
+  await settle()
+  const tightPicture = digest()
+  expect(tightPicture !== baselinePicture, 'a different tolerance paints a different picture', `${tightPicture} vs ${baselinePicture}`)
+
+  // 3) A refused strength clears the layer: the picture returns to the candles.
+  pro.setPineScripts(script('failed', FAILED_STRENGTH))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'a per-bar strength still fails the run', JSON.stringify(statuses))
+  expect(String(statuses[0]?.code ?? '') === 'E_INVALID_ARGUMENT', 'the failure names the argument', String(statuses[0]?.code))
+  await settle()
+  const failedPicture = digest()
+  // Compared with the baseline picture rather than the plot-less one: KLineChart
+  // re-fits the view when a script is applied, so two separate no-plot states do
+  // not have to be pixel-identical. What must hold is that the two signal lines
+  // are gone.
+  expect(failedPicture !== baselinePicture, 'a failed run leaves no signal line behind', `${failedPicture} vs ${baselinePicture}`)
+
+  // 4) Going back is a fresh run of the same source, and paints the same picture.
+  pro.setPineScripts(script('baseline', BASELINE_DEFAULTS))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the baseline runs again after a failure', JSON.stringify(statuses))
+  await settle()
+  expect(digest() !== emptyPicture, 'the recovered run paints the signals again', `${digest()} vs ${emptyPicture}`)
+
+  // 5) Nothing about the signals is a user drawing.
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'a signal is not a user drawing', `${pro.getDrawingObjects?.().length} drawings`)
+  const drawingExport = pro.exportDrawingObjects ? pro.exportDrawingObjects() : []
+  expect(Array.isArray(drawingExport) && drawingExport.length === 0, 'the drawing export carries no signal', JSON.stringify(drawingExport).slice(0, 80))
+  const workspace = pro.exportWorkspace()
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the workspace keeps the script', JSON.stringify(workspace.pineScripts))
+  expect(!('visuals' in workspace), 'the workspace carries no visual snapshot', Object.keys(workspace).join(','))
+  expect((workspace.overlays ?? []).length === 0, 'the workspace carries no signal overlay', JSON.stringify(workspace.overlays))
+
+  // 6) Replacing the data re-runs the script over the shorter list.
+  const replacedMark = performance.now()
+  DATA.pop()
+  DATA.pop()
+  pro.setPineScripts(script('baseline', BASELINE_DEFAULTS))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the baseline still runs after the data is replaced', JSON.stringify(statuses))
+  await settle()
+  timings.replacedMs = Math.round(performance.now() - replacedMark)
+  const replacedPicture = digest()
+  expect(replacedPicture !== baselinePicture, 'a shorter bar list paints a different picture', `${replacedPicture} vs ${baselinePicture}`)
+
+  // 7) Resizing redraws rather than leaving stale pixels.
+  const container = document.querySelector('#chart')
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  await settle()
+  const resizedPicture = digest()
+  expect(resizedPicture !== replacedPicture, 'the signals are redrawn at the new size', `${resizedPicture} vs ${replacedPicture}`)
+  container.style.width = '900px'
+  container.style.height = '520px'
+  await settle()
+
+  // 8) Removing the script clears the layer, and destroy/rebuild leaves no worker.
+  pro.setPineScripts([])
+  await settle()
+  await settle()
+
+  pro.destroy()
+  pro = null
+  await settle()
+  expect(terminated.length === created.length, 'every worker is terminated on destroy', `${created.length} created / ${terminated.length} terminated`)
+
+  const rebuildMark = performance.now()
+  pro = makePro({ pineScripts: script('baseline', BASELINE_DEFAULTS) })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt chart runs again', JSON.stringify(statuses))
+  await settle()
+  expect(digest() !== 0, 'the rebuilt chart paints something', 'empty canvas')
+  timings.rebuildMs = Math.round(performance.now() - rebuildMark)
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'the rebuilt chart still has no user drawings', 'drawings appeared')
+  pro.destroy()
+  await settle()
+  expect(terminated.length === created.length, 'the rebuild leaves no worker behind', `${created.length} created / ${terminated.length} terminated`)
+
+  // 9) No network: every bar came from the local datafeed.
+  expect(fetches.length === 0, 'the page never calls fetch', fetches.join(','))
+
+  // The counters are snapshotted here, before the screenshot chart below adds one
+  // more worker: every recycling assertion is already made above.
+  const finalCounts = { created: created.length, terminated: terminated.length }
+
+  // One visible chart left on the page, so the screenshot shows the two signal
+  // lines drawn with the default tolerance on the original 24 bars.
+  DATA.push({ ...DATA[DATA.length - 1], timestamp: DATA[DATA.length - 1].timestamp + 60000 })
+  pro = makePro({ pineScripts: script('shot', BASELINE_DEFAULTS) })
+  await settle()
+  await waitReady(pro)
+  await settle()
+
+  window.__i181 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    created: finalCounts.created,
+    terminated: finalCounts.terminated,
+    timings,
+    errors,
+    legend: legendText.slice(0, 200)
+  }
+
+  document.title = window.__i181.passed === window.__i181.total && errors.length === 0 ? 'I18.1 OK' : 'I18.1 FAILED'
+</script>
+</body>
+</html>

@@ -18,6 +18,8 @@ import {
   MAX_PINE_SCRIPTS,
   MAX_PINE_SCRIPT_SOURCE_BYTES,
   PINE_SCRIPT_LANGUAGE_VERSION,
+  PINE_SCRIPT_LANGUAGE_VERSIONS,
+  type PineScriptLanguageVersion,
   PINE_SCRIPT_NAME_PREFIX
 } from './limits'
 
@@ -31,7 +33,7 @@ import {
  */
 export interface PineScriptDeclaration {
   id: string
-  languageVersion: 6
+  languageVersion: PineScriptLanguageVersion
   source: string
   visible: boolean
 }
@@ -39,7 +41,7 @@ export interface PineScriptDeclaration {
 /** A declaration that passed structural validation, plus everything derived. */
 export interface PineScriptCompiled {
   id: string
-  languageVersion: 6
+  languageVersion: PineScriptLanguageVersion
   source: string
   visible: boolean
   /** Stable fingerprint of `source`; part of the registration key. */
@@ -92,8 +94,8 @@ export function utf8Length (text: string): number {
  * changed source produces a new key instead of silently reusing (and
  * overwriting) the previous registration.
  */
-export function getPineScriptName (id: string, revision: string): string {
-  return `${PINE_SCRIPT_NAME_PREFIX}_v${PINE_SCRIPT_LANGUAGE_VERSION}_${id}_${revision}`
+export function getPineScriptName (id: string, revision: string, languageVersion: PineScriptLanguageVersion = PINE_SCRIPT_LANGUAGE_VERSION): string {
+  return `${PINE_SCRIPT_NAME_PREFIX}_v${languageVersion}_${id}_${revision}`
 }
 
 function fail (
@@ -112,8 +114,8 @@ function compileDeclaration (value: unknown, index: number): { ok: true, script:
   if (typeof record.id !== 'string' || !SCRIPT_ID_PATTERN.test(record.id)) {
     return fail('E_DECLARATION', index, 'The id must be 1-64 characters from A-Z, a-z, 0-9, "_" or "-".')
   }
-  if (record.languageVersion !== PINE_SCRIPT_LANGUAGE_VERSION) {
-    return fail('E_DECLARATION', index, `Only language version ${PINE_SCRIPT_LANGUAGE_VERSION} is supported.`)
+  if (record.languageVersion !== 5 && record.languageVersion !== 6) {
+    return fail('E_DECLARATION', index, `Only language versions ${PINE_SCRIPT_LANGUAGE_VERSIONS.join(' and ')} are supported.`)
   }
   if (typeof record.source !== 'string') {
     return fail('E_DECLARATION_SOURCE', index, 'The source must be a string.')
@@ -129,11 +131,11 @@ function compileDeclaration (value: unknown, index: number): { ok: true, script:
     ok: true,
     script: {
       id: record.id,
-      languageVersion: PINE_SCRIPT_LANGUAGE_VERSION,
+      languageVersion: record.languageVersion,
       source: record.source,
       visible: record.visible,
       revision,
-      name: getPineScriptName(record.id, revision)
+      name: getPineScriptName(record.id, revision, record.languageVersion)
     }
   }
 }

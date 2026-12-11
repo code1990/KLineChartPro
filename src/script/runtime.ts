@@ -463,7 +463,7 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
     kind: 'probe' | 'calc',
     probe: { readonly bundle: unknown } | null
   ): PineScriptWorkerRequest {
-    const message: PineScriptWorkerRequest = { kind: 'run', id, source: entry.script.source, bars }
+    const message: PineScriptWorkerRequest = { kind: 'run', id, source: entry.script.source, languageProfile: entry.script.languageVersion, bars }
     const data = this._marketData
     if (data === null) return message
     message.marketDataBundle = kind === 'probe' && probe !== null ? probe.bundle : data.marketDataBundle

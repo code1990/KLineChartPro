@@ -7,7 +7,10 @@
  * pins every value against `WORKER_LIMITS`, so the two can never drift.
  */
 
-/** Language version this build accepts and declares to the host. */
+/** Language profiles this build accepts and declares to the host. */
+export const PINE_SCRIPT_LANGUAGE_VERSIONS = Object.freeze([5, 6] as const)
+export type PineScriptLanguageVersion = typeof PINE_SCRIPT_LANGUAGE_VERSIONS[number]
+/** Kept for legacy migration output, which is generated as v6 source. */
 export const PINE_SCRIPT_LANGUAGE_VERSION = 6
 
 /** At most this many scripts per chart. Four scripts already allow 128 plots. */

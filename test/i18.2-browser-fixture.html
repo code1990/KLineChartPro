@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I18.2 production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine v6 worker, the
+   * Blob URL factory and the shipped visual decoder are all the real ones.
+   *
+   * The slice turned the label cap from one number for every run into a
+   * per-script number declared on `indicator`. What the page has to show:
+   *
+   * 1. **Seventy labels without a declaration still fail.** The default cap is
+   *    64, the 65th anchor is refused with `E_RESOURCE_LIMIT`, and the layer
+   *    keeps nothing.
+   * 2. **The same seventy labels under `max_labels_count=500` paint.** Ready, no
+   *    diagnostic, and seventy distinct anchor positions reach `fillText`.
+   * 3. **The cap is per run.** Going back to the undeclared script fails again —
+   *    the raised cap did not leak into the page.
+   * 4. **The other three parameters are read, not rejected.** A declaration with
+   *    `shorttitle`/`overlay`/`max_bars_back` still meets the quota, which is the
+   *    only thing that can fail here; a malformed descriptor would have been a
+   *    protocol error instead.
+   * 5. **Nothing leaks.** The anchors are not user drawings, the workspace stores
+   *    only the source, resize redraws, destroy/rebuild leaves no worker.
+   *
+   * The evidence is the intercepted `fillText`, not a pixel digest: a label paints
+   * in `#9AA4B2`, the colour a level and a line already use, so ink alone could
+   * not tell the kinds apart, and two scripts that differ only in their `title`
+   * would also differ in the legend. Counting *distinct* anchor positions for the
+   * one string the anchors use is the witness that belongs to the labels alone.
+   *
+   * The bars are 120 long and the anchors sit at `50 + i`, so most of them are in
+   * view; the count does not depend on that, because a paint call outside the
+   * canvas is still a call.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  const fills = []
+  const realFillText = CanvasRenderingContext2D.prototype.fillText
+  CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+    fills.push({ text: String(text), x, y })
+    return realFillText.call(this, text, x, y, maxWidth)
+  }
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  const BASE = 1796088600000
+  const BAR_COUNT = 120
+  const LABELS = 70
+  const MARK = 'x'
+
+  const makeData = () => Array.from({ length: BAR_COUNT }, (_, index) => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.1 * index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+  const DATA = makeData()
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // A plot that never paints: Pro refuses to register a script with no outputs at
+  // all, so the "candles only" reference has to declare one empty slot.
+  const EMPTY = '//@version=6\nindicator("Empty")\nplot(na)\n'
+  const PLAIN = '//@version=6\nindicator("Many")\nplot(close)\n'
+
+  // Same title on purpose: the legend is painted text too, so two scripts that
+  // differ in `title` would differ in `fillText` for a reason that is not a label.
+  const drawLabels = declaration =>
+    '//@version=6\n' +
+    `indicator("Many"${declaration})\n` +
+    'if bar_index == 0\n' +
+    `    for i = 0 to ${LABELS - 1}\n` +
+    `        label.new(50 + i, close, "${MARK}")\n` +
+    'plot(close)\n'
+
+  const DECLARED = drawLabels(', max_labels_count=500')
+  const UNDECLARED = drawLabels('')
+  const DESCRIBED = drawLabels(', shorttitle="many", overlay=false, max_bars_back=30')
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I18.2 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const script = (id, source) => [{ id, languageVersion: 6, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  /** How many distinct anchors painted the marker since the last reset. */
+  const markPositions = () => {
+    const seen = new Set()
+    for (const fill of fills) {
+      if (fill.text === MARK) seen.add(`${Math.round(fill.x)}:${Math.round(fill.y)}`)
+    }
+    return seen.size
+  }
+  const resetFills = () => { fills.length = 0 }
+
+  const timings = {}
+  const startedAt = performance.now()
+  let pro = makePro({ pineScripts: script('empty', EMPTY) })
+  timings.constructorMs = Math.round(performance.now() - startedAt)
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the plot-less script reaches ready', JSON.stringify(statuses))
+  await settle()
+  resetFills()
+  await settle()
+  expect(markPositions() === 0, 'the candle-only reference paints no marker', String(markPositions()))
+
+  // 1) The default cap still stops at 64.
+  resetFills()
+  pro.setPineScripts(script('undeclared', UNDECLARED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'seventy undeclared labels fail the run', JSON.stringify(statuses))
+  expect(String(statuses[0]?.code ?? '') === 'E_RESOURCE_LIMIT', 'the failure is the resource limit', String(statuses[0]?.code))
+  await settle()
+  await settle()
+  expect(markPositions() === 0, 'the refused run painted no anchor', String(markPositions()))
+
+  // 2) The same seventy labels under a declared cap paint, one per position.
+  resetFills()
+  const declaredMark = performance.now()
+  pro.setPineScripts(script('declared', DECLARED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a declared cap of 500 runs', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'the declared run reports no diagnostic', String(statuses[0]?.code))
+  await settle()
+  await settle()
+  timings.declaredMs = Math.round(performance.now() - declaredMark)
+  expect(markPositions() === LABELS, `all ${LABELS} anchors painted the marker`, String(markPositions()))
+
+  // 3) A plain script with the same title paints no marker, so the seventy belong
+  //    to the labels and not to the legend.
+  resetFills()
+  pro.setPineScripts(script('plain', PLAIN))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a plain script with the same title runs', JSON.stringify(statuses))
+  await settle()
+  await settle()
+  expect(markPositions() === 0, 'the plain script paints no marker', String(markPositions()))
+
+  // 4) The cap was this run's, not the page's: going back fails again.
+  resetFills()
+  pro.setPineScripts(script('undeclared', UNDECLARED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'the raised cap did not leak into the next run', JSON.stringify(statuses))
+  expect(String(statuses[0]?.code ?? '') === 'E_RESOURCE_LIMIT', 'the second refusal is the resource limit', String(statuses[0]?.code))
+  await settle()
+  await settle()
+  expect(markPositions() === 0, 'the second refusal paints no anchor', String(markPositions()))
+
+  // 5) The three metadata fields alone are accepted: this script draws seventy
+  //    labels with the default cap, so it has to fail on quota — and the message
+  //    has to name 64, which proves the declaration was read rather than refused.
+  pro.setPineScripts(script('described', DESCRIBED))
+  statuses = await waitReady(pro)
+  expect(String(statuses[0]?.code ?? '') === 'E_RESOURCE_LIMIT', 'a described declaration is read, not rejected as malformed', JSON.stringify(statuses))
+  expect(String(statuses[0]?.message ?? '').includes('64'), 'the descriptor run still meets the default cap', String(statuses[0]?.message ?? '').slice(0, 120))
+
+  // 6) Nothing about the anchors is a user drawing.
+  resetFills()
+  pro.setPineScripts(script('declared', DECLARED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the declared script runs again before the workspace check', JSON.stringify(statuses))
+  await settle()
+  await settle()
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'an anchor is not a user drawing', `${pro.getDrawingObjects?.().length} drawings`)
+  const drawingExport = pro.exportDrawingObjects ? pro.exportDrawingObjects() : []
+  expect(Array.isArray(drawingExport) && drawingExport.length === 0, 'the drawing export carries no anchor', JSON.stringify(drawingExport).slice(0, 80))
+  const workspace = pro.exportWorkspace()
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the workspace keeps the script', JSON.stringify(workspace.pineScripts))
+  expect(!('visuals' in workspace), 'the workspace carries no visual snapshot', Object.keys(workspace).join(','))
+  expect((workspace.overlays ?? []).length === 0, 'the workspace carries no anchor overlay', JSON.stringify(workspace.overlays))
+
+  // 7) Replacing the data re-runs the declared script over the shorter list.
+  //    The reload has to be asked for: the page keeps the history it fetched at
+  //    construction, so mutating `DATA` alone changes nothing. A period switch
+  //    makes the datafeed answer with the truncated list, and the script is
+  //    re-applied on top of it.
+  const replacedMark = performance.now()
+  DATA.splice(100)
+  resetFills()
+  pro.setPeriod({ multiplier: 5, timespan: 'minute', text: '5m' })
+  await settle()
+  pro.setPineScripts(script('declared', DECLARED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the declared script still runs after the data is replaced', JSON.stringify(statuses))
+  await settle()
+  await settle()
+  timings.replacedMs = Math.round(performance.now() - replacedMark)
+  expect(markPositions() === LABELS, 'the anchors are painted again over the shorter list', String(markPositions()))
+
+  // 8) Resizing redraws rather than leaving stale pixels.
+  const container = document.querySelector('#chart')
+  resetFills()
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  await settle()
+  expect(markPositions() === LABELS, 'the anchors are redrawn at the new size', String(markPositions()))
+  container.style.width = '900px'
+  container.style.height = '520px'
+  await settle()
+
+  // 9) Removing the script clears the layer, and destroy/rebuild leaves no worker.
+  resetFills()
+  pro.setPineScripts([])
+  await settle()
+  await settle()
+  expect(markPositions() === 0, 'removing the script clears the anchors', String(markPositions()))
+
+  pro.destroy()
+  pro = null
+  await settle()
+  expect(terminated.length === created.length, 'every worker is terminated on destroy', `${created.length} created / ${terminated.length} terminated`)
+
+  const rebuildMark = performance.now()
+  pro = makePro({ pineScripts: script('declared', DECLARED) })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt chart runs the declared script', JSON.stringify(statuses))
+  await settle()
+  timings.rebuildMs = Math.round(performance.now() - rebuildMark)
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'the rebuilt chart still has no user drawings', 'drawings appeared')
+  pro.destroy()
+  await settle()
+  expect(terminated.length === created.length, 'the rebuild leaves no worker behind', `${created.length} created / ${terminated.length} terminated`)
+
+  // 10) No network: every bar came from the local datafeed.
+  expect(fetches.length === 0, 'the page never calls fetch', fetches.join(','))
+
+  // The counters are snapshotted here, before the screenshot chart below adds one
+  // more worker: every recycling assertion is already made above.
+  const finalCounts = { created: created.length, terminated: terminated.length }
+
+  // One visible chart left on the page, so the screenshot shows the anchors the
+  // declared run drew (the last few dozen are inside the viewport).
+  DATA.splice(0, DATA.length, ...makeData())
+  resetFills()
+  pro = makePro({ pineScripts: script('shot', DECLARED) })
+  await settle()
+  await waitReady(pro)
+  await settle()
+  await settle()
+
+  window.__i182 = {
+    checks,
+    passed: checks.filter(entry => entry.ok).length,
+    total: checks.length,
+    created: finalCounts.created,
+    terminated: finalCounts.terminated,
+    marks: markPositions(),
+    timings,
+    errors
+  }
+
+  document.title = window.__i182.passed === window.__i182.total && errors.length === 0 ? 'I18.2 OK' : 'I18.2 FAILED'
+</script>
+</body>
+</html>

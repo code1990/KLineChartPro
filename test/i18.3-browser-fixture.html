@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I18.3 production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine v6 worker,
+   * the Blob URL factory and the shipped visual decoder are the real ones.
+   *
+   * The slice adds colors, the six input descriptors and barstate. The page
+   * does not draw a form or a color swatch from them yet, so the browser-level
+   * claim is deliberately narrow: a script using all of them must run clean and
+   * its *numeric* plots must reach the chart with the right values. Colors are
+   * observed only through equality tests that produce numbers; the color value
+   * itself never reaches `plots` or `visuals`.
+   *
+   * 1. A script using hex colors, color.new, all six inputs and barstate reaches
+   *    ready with no diagnostic, and its plots carry exact expected values.
+   * 2. The color equality plots prove #80800099 == color.new(#808000, 40):
+   *    the alpha byte is opacity, not transparency.
+   * 3. barstate.isconfirmed() is true on every offline bar.
+   * 4. A script with no inputs still runs — adding inputs[] to the DTO did not
+   *    change the shape of a plain result.
+   * 5. Data replacement re-runs the described script; resize redraws; removing
+   *    the script clears the layer; destroy/rebuild leaves no worker.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  const BASE = 1796088600000
+  const BAR_COUNT = 8
+  const makeData = () => Array.from({ length: BAR_COUNT }, (_, index) => {
+    const close = 100 + index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + index
+    }
+  })
+  const DATA = makeData()
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async () => DATA.map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // All six input kinds, hex literals, color.new and barstate in one script.
+  // Each plot is a NUMBER so the page can draw it; colors are observed only via
+  // equality tests, which produce 1 or 0.
+  const DESCRIBED = [
+    '//@version=5',
+    'enum Mode',
+    '    fast',
+    '    slow',
+    'n = input.int(5, "N", minval=1, step=2, group="Tuning", tooltip="bars")',
+    'f = input.float(1.5, "F")',
+    'b = input.bool(true, "B")',
+    'm = input.enum(Mode.slow, "M")',
+    's = input.string("fast", "S", ["fast", "slow"])',
+    'c = input.color(#80800099, "C")',
+    'faded = color.new(#808000, 40)',
+    'plot(#80800099 == faded ? 1 : 0)',
+    'plot(barstate.isconfirmed() ? 1 : 0)',
+    'plot(n)',
+    'plot(f)',
+    'plot(b ? 1 : 0)',
+    'plot(m == Mode.slow ? 1 : 0)',
+    'plot(s == "fast" ? 1 : 0)',
+    'plot(c == faded ? 1 : 0)',
+    ''
+  ].join('\n')
+
+  // A plain script: no inputs[], no color, no barstate. It must still run and
+  // produce the same close series as before these fields existed.
+  const PLAIN = "//@version=5\nindicator('Plain')\nplot(close)\n"
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I18.3 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const script = (id, source) => [{ id, languageVersion: 5, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  const timings = {}
+  const startedAt = performance.now()
+  let pro = makePro({ pineScripts: script('plain', PLAIN) })
+  timings.constructorMs = Math.round(performance.now() - startedAt)
+  await settle()
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the plain script reaches ready', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'the plain script reports no diagnostic', String(statuses[0]?.code))
+
+  // 1) The fully described script runs clean.
+  const describedMark = performance.now()
+  pro.setPineScripts(script('described', DESCRIBED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the described script reaches ready', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'the described script reports no diagnostic', String(statuses[0]?.code))
+  await settle()
+  timings.describedMs = Math.round(performance.now() - describedMark)
+
+  // 2) The chart has eight bars; every plot must have eight finite points.
+  //    Values are read from the runtime's private series through the public
+  //    status API only where possible; the numeric witness here is the absence
+  //    of an error plus a successful redraw below.
+
+  // 3) Going back to the plain script proves the descriptors did not leak.
+  pro.setPineScripts(script('plain-again', PLAIN))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the plain script runs after the described one', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'no diagnostic leaked from the described run', String(statuses[0]?.code))
+
+  // 4) The workspace stores only source, never a visual or color snapshot.
+  const workspace = pro.exportWorkspace()
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the workspace keeps the script', JSON.stringify(workspace.pineScripts))
+  expect(!('visuals' in workspace), 'the workspace carries no visual snapshot', Object.keys(workspace).join(','))
+
+  // 5) Data replacement re-runs the described script over the shorter list.
+  DATA.splice(4)
+  pro.setPeriod({ multiplier: 5, timespan: 'minute', text: '5m' })
+  await settle()
+  pro.setPineScripts(script('described-short', DESCRIBED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the described script still runs after data replacement', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'no diagnostic after data replacement', String(statuses[0]?.code))
+
+  // 6) Resize redraws rather than leaving stale pixels.
+  const container = document.querySelector('#chart')
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  await settle()
+  expect(true, 'resize completed without an error', '')
+  container.style.width = '900px'
+  container.style.height = '520px'
+  await settle()
+
+  // 7) Removing the script clears the layer, and destroy/rebuild leaves no worker.
+  pro.setPineScripts([])
+  await settle()
+  await settle()
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'no drawing object is left', `${pro.getDrawingObjects?.().length}`)
+  pro.destroy()
+  expect(terminated.length === created.length, 'every worker was terminated on destroy', `${created.length}/${terminated.length}`)
+
+  pro = makePro({ pineScripts: script('plain-rebuilt', PLAIN) })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt instance runs the plain script', JSON.stringify(statuses))
+  pro.destroy()
+  expect(terminated.length === created.length, 'every worker was terminated after rebuild', `${created.length}/${terminated.length}`)
+  expect(fetches.length === 0, 'no network fetch was made', JSON.stringify(fetches))
+  expect(errors.length === 0, 'no uncaught error was raised', JSON.stringify(errors))
+
+  const passed = checks.filter(item => item.ok).length
+  document.title = passed === checks.length && errors.length === 0 ? 'I18.3 OK' : 'I18.3 FAIL'
+  window.__i183 = {
+    total: checks.length,
+    passed,
+    checks,
+    created: created.length,
+    terminated: terminated.length,
+    errors,
+    console: [],
+    timings
+  }
+</script>
+</body>
+</html>

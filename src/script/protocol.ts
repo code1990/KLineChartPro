@@ -106,11 +106,47 @@ export interface PineScriptDiagnostic {
   column: number
 }
 
+/**
+ * What the script declared about itself before the first bar.
+ *
+ * `title` is always present (`null` when the script gave none). The three below
+ * are optional on the wire: Core omits a field the source never mentioned, so a
+ * plain indicator serializes exactly as it did before these parameters existed.
+ * Nothing on this page draws from them yet — they are carried because the run
+ * result is the script's own description, and dropping half of it here would
+ * make the host silently disagree with Core about what the script said.
+ */
+export interface PineScriptMetadata {
+  title: string | null
+  shortTitle?: string
+  overlay?: boolean
+  maxBarsBack?: number
+}
+
+/**
+ * One titled `input.*` as Core describes it. The page does not render a form
+ * from these yet, but it carries them unchanged: `defval` uses the same spelling
+ * an override does (hex text for a color, a member name for an enum), and the UI
+ * fields are present only when the source wrote them.
+ */
+export interface PineScriptInputDescriptor {
+  title: string
+  kind: 'int' | 'float' | 'bool' | 'string' | 'color' | 'enum'
+  defval: string | number | boolean
+  minval?: number
+  step?: number
+  group?: string
+  tooltip?: string
+  options?: string[]
+}
+
 /** The successful half of a run. */
 export interface PineScriptRunSuccess {
   ok: true
   barCount: number
-  metadata: { title: string | null }
+  metadata: PineScriptMetadata
+  /** Present exactly when the script declared a titled input. */
+  inputs?: PineScriptInputDescriptor[]
   plots: PineScriptPlot[]
   visuals: PineScriptVisual[]
 }
@@ -136,6 +172,7 @@ export interface PineScriptWorkerRequest {
   kind: 'run'
   id: string
   source: string
+  languageProfile?: 5 | 6
   bars: readonly PineScriptBar[]
   marketDataBundle?: unknown
   dailyMarketData?: unknown

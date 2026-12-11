@@ -8,7 +8,7 @@
  */
 
 import type { KLineData } from 'klinecharts'
-import type { WorkerPort } from 'pine-script-ts'
+import { parse, run, type WorkerPort } from 'pine-script-ts'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { compilePineScriptDeclarations, type PineScriptCompiled } from './declaration'
@@ -773,5 +773,399 @@ describe('market data on the wire', () => {
     const request = h.workers[1]?.last
     expect(request?.bars.map(bar => bar.timestamp)).toEqual([0, 1])
     expect(Object.prototype.hasOwnProperty.call(request, 'marketDataBundle')).toBe(false)
+  })
+})
+
+/**
+ * I18.1 over the Pro boundary.
+ *
+ * The interpreter side of the Equal High / Equal Low baseline is pinned by
+ * `pine-script-ts`'s own fixture. What this file has to show is the half that
+ * only Pro can: the two numeric signals survive the worker envelope, arrive as
+ * two titled slots in source order, and land on the bars the interpreter named —
+ * with `na` becoming an absent key rather than a zero.
+ *
+ * The source and the bars are a copy of `pine-script-ts/test/fixtures/i18/`.
+ * A copy is enough here because this test asks about transport, not about the
+ * signal rule; the rule itself has one home, and a drift would fail there first.
+ */
+describe('the I18.1 baseline over the wire', () => {
+  const SOURCE = [
+    '//@version=6',
+    'indicator("Equal High / Equal Low")',
+    'leftBars = input.int(2, "Left bars")',
+    'rightBars = input.int(2, "Right bars")',
+    'tolerancePct = input.float(1.25, "Tolerance %")',
+    'var float prevHigh = na',
+    'var float prevLow = na',
+    'pivotHigh = ta.pivothigh(high, leftBars, rightBars)',
+    'pivotLow = ta.pivotlow(low, leftBars, rightBars)',
+    'equalHigh = na',
+    'equalLow = na',
+    'if not na(pivotHigh)',
+    '    if not na(prevHigh) and prevHigh != 0 and math.abs((pivotHigh - prevHigh) / prevHigh) * 100 <= tolerancePct',
+    '        equalHigh := pivotHigh',
+    '    prevHigh := pivotHigh',
+    'if not na(pivotLow)',
+    '    if not na(prevLow) and prevLow != 0 and math.abs((pivotLow - prevLow) / prevLow) * 100 <= tolerancePct',
+    '        equalLow := pivotLow',
+    '    prevLow := pivotLow',
+    'plot(equalHigh, title="EQH")',
+    'plot(equalLow, title="EQL")',
+    ''
+  ].join('\n')
+
+  const HIGHS = [18, 19, 19.5, 20, 19.4, 18.8, 19, 19.8, 20, 20.25, 19.9, 19.2, 18.6, 19, 19.75, 19.85, 19.4, 19.1, 18.9, 19.2, 19.5, 19.85, 19.5, 19.2]
+  const LOWS = [12, 11, 10.5, 10, 10.4, 11, 10.8, 10.4, 10.125, 10.3, 10.9, 11.4, 11.6, 11, 10.7, 10.4, 10.6, 11.2, 11.5, 11.1, 10.8, 10.4, 10.7, 11.2]
+
+  function barsOf (highs: readonly number[], lows: readonly number[]): KLineData[] {
+    return highs.map((high, index) => ({
+      timestamp: 1_700_000_000_000 + index * 60_000,
+      open: 1,
+      high,
+      low: lows[index] ?? 1,
+      close: 1,
+      volume: 1
+    }))
+  }
+
+  /** The interpreter's answer for these bars, as the worker would send it. */
+  function coreResult (bars: readonly KLineData[]): { ok: true, barCount: number, metadata: { title: string | null }, plots: Array<{ title: string, values: Array<number | null> }>, visuals: unknown[] } {
+    const parsed = parse(SOURCE)
+    if (!parsed.ok) throw new Error(`the baseline did not parse: ${JSON.stringify(parsed)}`)
+    const result = run(parsed.program, bars as never)
+    if (!result.ok) throw new Error(`the baseline did not run: ${JSON.stringify(result)}`)
+    return {
+      ok: true,
+      barCount: result.barCount,
+      metadata: { title: result.metadata.title },
+      plots: result.plots.map(plot => ({
+        title: plot.title,
+        values: plot.values.map(value => (typeof value === 'number' ? value : null))
+      })),
+      visuals: []
+    }
+  }
+
+  function startBaseline (): { runtime: PineScriptRuntime, workers: FakeWorker[], handle: PineScriptHandle, template: ReturnType<typeof createPineScriptTemplate> } {
+    const workers: FakeWorker[] = []
+    const ready: PineScriptHandle[] = []
+    const compiled = compilePineScriptDeclarations([{ id: 'i18', languageVersion: 6, source: SOURCE, visible: true }])
+    if (!compiled.ok || compiled.scripts[0] === undefined) throw new Error('the baseline failed to compile')
+    const runtime = createPineScriptRuntime({
+      createWorker: () => {
+        const worker = new FakeWorker()
+        workers.push(worker)
+        return worker
+      },
+      onScriptReady: handle => { ready.push(handle) }
+    })
+    runtimes.push(runtime)
+    runtime.apply([compiled.scripts[0]])
+    const probe = workers[0]?.last
+    workers[0]?.reply({ ...(resultOf([[null, null], [null, null]], ['EQH', 'EQL']) as object), id: probe?.id ?? '' })
+    const handle = ready[0]
+    if (handle === undefined) throw new Error('the probe did not report the two slots')
+    return { runtime, workers, handle, template: createPineScriptTemplate(handle.name, handle.shortName, handle.titles) }
+  }
+
+  test('the probe discovers the two signal slots in source order', () => {
+    const h = startBaseline()
+    expect(h.handle.titles).toEqual(['EQH', 'EQL'])
+    expect(h.workers[0]?.last.source).toBe(SOURCE)
+  })
+
+  test('both signals land on the bars the interpreter named, and na is an absent key', async () => {
+    const h = startBaseline()
+    const data = barsOf(HIGHS, LOWS)
+    const pending = h.template.calc(data, { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    expect(request?.bars).toHaveLength(24)
+    h.workers[0]?.reply({ kind: 'result', id: request?.id ?? '', result: coreResult(data) })
+    const points = await pending
+
+    expect(points).toHaveLength(24)
+    // Confirmation bars only: 11 for the exactly-1.25% high, 10 for the low.
+    expect(points[11]).toEqual({ plot0: 20.25 })
+    expect(points[10]).toEqual({ plot1: 10.125 })
+    // The third pair is refused (1.98% / 2.72%), so no key at 17.
+    expect(points[17]).toEqual({})
+    // Equal prices at 23 are a hit on both chains.
+    expect(points[23]).toEqual({ plot0: 19.85, plot1: 10.4 })
+    // The first pivot has no predecessor.
+    expect(points[5]).toEqual({})
+    expect(points[0]).toEqual({})
+  })
+
+  test('a replaced bar list is answered from a fresh run, still bar-aligned', async () => {
+    const h = startBaseline()
+    const data = barsOf(HIGHS, LOWS)
+    const first = h.template.calc(data, { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({ kind: 'result', id: h.workers[0].last.id, result: coreResult(data) })
+    await first
+
+    const fewer = data.slice(0, 23)
+    const pending = h.template.calc(fewer, { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    expect(request?.bars).toHaveLength(23)
+    h.workers[0]?.reply({ kind: 'result', id: request?.id ?? '', result: coreResult(fewer) })
+    const points = await pending
+    expect(points).toHaveLength(23)
+    // Dropping bar 23 removes the equal-price hit and leaves the rest in place.
+    expect(points[11]).toEqual({ plot0: 20.25 })
+    expect(points[22]).toEqual({})
+  })
+})
+
+/**
+ * I18.2 over the Pro boundary.
+ *
+ * Core's own tests pin what the six parameters mean. What only Pro can answer is
+ * whether the wider declaration and the wider metadata survive the worker hop:
+ *
+ * 1. **The source crosses verbatim.** The page never rewrites a declaration, so a
+ *    `max_labels_count=500` written by the author is what the interpreter sees.
+ * 2. **Metadata with optional fields does not disturb the reader.** Pro does not
+ *    draw from `shortTitle`/`overlay`/`maxBarsBack` yet, but it has to accept a
+ *    result that carries them instead of reporting `E_PROTOCOL`.
+ * 3. **Seventy declared labels arrive as seventy.** The per-script cap moved from
+ *    64 to 500 in this slice; if the page still cut the list at 64 the cap would
+ *    be a Core-only fiction.
+ */
+describe('the I18.2 indicator contract over the wire', () => {
+  const LABELS = 70
+  const SOURCE = [
+    '//@version=6',
+    'indicator("config", shorttitle="cfg", overlay=false, max_bars_back=30, max_lines_count=100, max_labels_count=500)',
+    'if bar_index == 0',
+    `    for i = 0 to ${LABELS - 1}`,
+    '        label.new(i, close, "x")',
+    'plot(close)',
+    ''
+  ].join('\n')
+
+  function barsOf (count: number): KLineData[] {
+    return Array.from({ length: count }, (_, index) => ({
+      timestamp: 1_700_000_000_000 + index * 60_000,
+      open: 10 + index,
+      high: 11 + index,
+      low: 9 + index,
+      close: 10.5 + index,
+      volume: 1
+    }))
+  }
+
+  /** The interpreter's answer, labels included, as the worker would send it. */
+  function coreResult (bars: readonly KLineData[]): {
+    ok: true
+    barCount: number
+    metadata: Record<string, unknown>
+    plots: Array<{ title: string, values: Array<number | null> }>
+    visuals: Array<Record<string, unknown>>
+  } {
+    const parsed = parse(SOURCE)
+    if (!parsed.ok) throw new Error(`the config script did not parse: ${JSON.stringify(parsed)}`)
+    const result = run(parsed.program, bars as never)
+    if (!result.ok) throw new Error(`the config script did not run: ${JSON.stringify(result)}`)
+    return {
+      ok: true,
+      barCount: result.barCount,
+      metadata: result.metadata as unknown as Record<string, unknown>,
+      plots: result.plots.map(plot => ({
+        title: plot.title,
+        values: plot.values.map(value => (typeof value === 'number' ? value : null))
+      })),
+      visuals: result.visuals as unknown as Array<Record<string, unknown>>
+    }
+  }
+
+  function startConfig (): {
+    runtime: PineScriptRuntime
+    workers: FakeWorker[]
+    handle: PineScriptHandle
+    template: ReturnType<typeof createPineScriptTemplate>
+  } {
+    const workers: FakeWorker[] = []
+    const ready: PineScriptHandle[] = []
+    const compiled = compilePineScriptDeclarations([{ id: 'i182', languageVersion: 6, source: SOURCE, visible: true }])
+    if (!compiled.ok || compiled.scripts[0] === undefined) throw new Error('the config script failed to compile')
+    const runtime = createPineScriptRuntime({
+      createWorker: () => {
+        const worker = new FakeWorker()
+        workers.push(worker)
+        return worker
+      },
+      onScriptReady: handle => { ready.push(handle) }
+    })
+    runtimes.push(runtime)
+    runtime.apply([compiled.scripts[0]])
+    const probe = workers[0]?.last
+    workers[0]?.reply({ ...(resultOf([[null, null]], ['plot_1']) as object), id: probe?.id ?? '' })
+    const handle = ready[0]
+    if (handle === undefined) throw new Error('the probe did not report the plot slot')
+    return { runtime, workers, handle, template: createPineScriptTemplate(handle.name, handle.shortName, handle.titles) }
+  }
+
+  test('the declaration reaches the worker exactly as written', () => {
+    const h = startConfig()
+    expect(h.workers[0]?.last.source).toBe(SOURCE)
+    expect(h.workers[0]?.last.source).toContain('max_labels_count=500')
+  })
+
+  test('metadata with the optional fields is accepted, not reported as a protocol error', async () => {
+    const h = startConfig()
+    const data = barsOf(LABELS)
+    const pending = h.template.calc(data, { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({ kind: 'result', id: request?.id ?? '', result: coreResult(data) })
+    await pending
+
+    expect(h.runtime.getStatuses()[0]?.state).toBe('ready')
+    expect(h.runtime.getStatuses()[0]?.code).toBeUndefined()
+    expect(h.runtime.getStatuses()[0]?.message).toBeUndefined()
+  })
+
+  test('seventy declared labels arrive as seventy, in source order', async () => {
+    const h = startConfig()
+    const data = barsOf(LABELS)
+    const pending = h.template.calc(data, { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    expect(request?.bars).toHaveLength(LABELS)
+    h.workers[0]?.reply({ kind: 'result', id: request?.id ?? '', result: coreResult(data) })
+    await pending
+
+    const visuals = h.runtime.getVisuals('i182')
+    expect(visuals).toHaveLength(LABELS)
+    expect(visuals.every((visual, index) => visual.kind === 'label' && visual.index === index)).toBe(true)
+    expect(visuals[0]).toEqual({ kind: 'label', index: 0, x: 0, y: 10.5, text: 'x' })
+    expect(visuals[LABELS - 1]).toEqual({ kind: 'label', index: LABELS - 1, x: LABELS - 1, y: 10.5, text: 'x' })
+  })
+})
+
+/**
+ * I18.3 over the Pro boundary.
+ *
+ * Core pins what colors and inputs mean. What only Pro can answer is whether a
+ * result that carries the new `inputs[]` descriptors — and color values in
+ * `series` — still passes through the page without a protocol error, and whether
+ * the declaration reaches the worker verbatim. The page does not draw from these
+ * fields yet; accepting them unchanged is the whole contract here.
+ */
+describe('the I18.3 input and color contract over the wire', () => {
+  const SOURCE = [
+    '//@version=6',
+    'n = input.int(5, "N", minval=1, step=2, group="Tuning", tooltip="bars")',
+    's = input.string("fast", "S", ["fast", "slow"])',
+    'c = input.color(#ff000080, "C")',
+    'paint = color.new(c, #ff000080 == c ? 40 : 60)',
+    'plot(paint == #ff000099 ? 1 : 0)',
+    'plot(barstate.isconfirmed() ? 1 : 0)',
+    'plot(barstate.isconfirmed() ? close : n)',
+    'plot(s == "fast" ? 1 : 0)',
+    ''
+  ].join('\n')
+
+  function barsOf (count: number): KLineData[] {
+    return Array.from({ length: count }, (_, index) => ({
+      timestamp: 1_700_000_000_000 + index * 60_000,
+      open: 10 + index,
+      high: 11 + index,
+      low: 9 + index,
+      close: 10.5 + index,
+      volume: 1
+    }))
+  }
+
+  const INPUTS = [
+    { title: 'N', kind: 'int', defval: 5, minval: 1, step: 2, group: 'Tuning', tooltip: 'bars' },
+    { title: 'S', kind: 'string', defval: 'fast', options: ['fast', 'slow'] },
+    { title: 'C', kind: 'color', defval: '#ff000080' }
+  ]
+
+  function startI183 (): {
+    runtime: PineScriptRuntime
+    workers: FakeWorker[]
+    handle: PineScriptHandle
+    template: ReturnType<typeof createPineScriptTemplate>
+  } {
+    const workers: FakeWorker[] = []
+    const ready: PineScriptHandle[] = []
+    const compiled = compilePineScriptDeclarations([{ id: 'i183', languageVersion: 6, source: SOURCE, visible: true }])
+    if (!compiled.ok || compiled.scripts[0] === undefined) throw new Error('the I18.3 script failed to compile')
+    const runtime = createPineScriptRuntime({
+      createWorker: () => {
+        const worker = new FakeWorker()
+        workers.push(worker)
+        return worker
+      },
+      onScriptReady: handle => { ready.push(handle) }
+    })
+    runtimes.push(runtime)
+    runtime.apply([compiled.scripts[0]])
+    const probe = workers[0]?.last
+    workers[0]?.reply({ ...(resultOf([[null, null]], ['plot_1', 'plot_2']) as object), id: probe?.id ?? '' })
+    const handle = ready[0]
+    if (handle === undefined) throw new Error('the probe did not report the plot slots')
+    return { runtime, workers, handle, template: createPineScriptTemplate(handle.name, handle.shortName, handle.titles) }
+  }
+
+  test('the declaration with hex, options and minval reaches the worker verbatim', () => {
+    const h = startI183()
+    expect(h.workers[0]?.last.source).toBe(SOURCE)
+    expect(h.workers[0]?.last.source).toContain('minval=1')
+    expect(h.workers[0]?.last.source).toContain('["fast", "slow"]')
+    expect(h.workers[0]?.last.source).toContain('#ff000080')
+  })
+
+  test('a result carrying inputs descriptors is accepted, not reported as E_PROTOCOL', async () => {
+    const h = startI183()
+    const data = barsOf(2)
+    const pending = h.template.calc(data, { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last
+    h.workers[0]?.reply({
+      kind: 'result',
+      id: request?.id ?? '',
+      result: {
+        ok: true,
+        barCount: 2,
+        metadata: { title: null },
+        inputs: INPUTS,
+        plots: [
+          { title: 'plot_1', values: [10.5, 11.5] },
+          { title: 'plot_2', values: [1, 1] }
+        ],
+        visuals: []
+      }
+    })
+    await pending
+    expect(h.runtime.getStatuses()[0]?.state).toBe('ready')
+    expect(h.runtime.getStatuses()[0]?.code).toBeUndefined()
+    expect(h.runtime.getStatuses()[0]?.message).toBeUndefined()
+  })
+
+  test('core evaluates the declared colors, inputs and barstate to the published values', () => {
+    const parsed = parse(SOURCE)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const result = run(parsed.program, barsOf(2) as never)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // color.new(c, 40) puts alpha 0x99 on #ff0000 — not transparency 40.
+    expect(result.plots[0]?.values).toEqual([1, 1])
+    // Every offline bar is closed, so barstate.isconfirmed() is true on both.
+    expect(result.plots[1]?.values).toEqual([1, 1])
+    expect(result.plots[2]?.values).toEqual([10.5, 11.5])
+    expect(result.plots[3]?.values).toEqual([1, 1])
+    expect(result.inputs).toHaveLength(3)
+    expect(result.inputs?.[2]).toMatchObject({ title: 'C', kind: 'color', defval: '#ff000080' })
+  })
+
+  test('an override crosses to the worker by title and edits nothing in the source', () => {
+    const h = startI183()
+    const data = barsOf(2)
+    h.template.calc(data, { extendData: h.handle.token } as never)
+    const request = h.workers[0]?.last as PostedRequest & { inputs?: Record<string, unknown> }
+    expect(request.inputs).toBeUndefined()
+    expect(request.source).toContain('input.int(5, "N"')
   })
 })
