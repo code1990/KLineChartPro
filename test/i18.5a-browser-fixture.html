@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I18.5a production-build fixture.
+   *
+   * Loads the built `dist/klinecharts-pro.js`, so the inlined Pine worker, the
+   * Blob URL factory and the shipped response decoder are the real ones.
+   *
+   * The slice adds one new kind of drawing: a `plotshape` marker, which is the
+   * only visual that is a *series* rather than a snapshot — one entry expands to
+   * one cross per bar that named a price. The claims that only a browser can
+   * make are therefore about fan-out and geometry, not about values:
+   *
+   * 1. A `//@version=5` marker script reaches ready through the real worker with
+   *    no diagnostic, and paints exactly one cross per priced bar.
+   * 2. Each painted cross is two arms (one horizontal, one vertical) of equal
+   *    length around one shared centre — a single line would not pass.
+   * 3. The length is the size the script asked for: `size.tiny` gives a shorter
+   *    arm than the default, and the two agree on the centre, so `size` moves no
+   *    marker — it only changes how big one is drawn.
+   * 4. A negative `offset` shifts the markers one bar left, and the one that
+   *    would land before bar 0 is absent rather than painted at the edge.
+   * 5. Three calls over 120 bars exceed the 256-marker budget: the run fails with
+   *    `E_RESOURCE_LIMIT` and leaves no marker behind (a failed run clears the
+   *    layer instead of keeping the previous one).
+   * 6. The two argument errors this build owns are visible on the page: a call
+   *    with no `location` is `E_PLOTSHAPE_ARGUMENT`, and a call used as a value is
+   *    `E_VOID_CALL_VALUE`.
+   * 7. Nothing leaks: a marker is not a user drawing, the workspace stores source
+   *    only, resize repaints the same count at new pixels and the round trip puts
+   *    them back, data replacement and a period change re-run it, destroy and
+   *    rebuild leave no worker, no fetch.
+   *
+   * The evidence is the intercepted canvas path, not a pixel digest: a marker
+   * paints in `#9AA4B2` with two one-pixel arms, the same colour a level and a
+   * line use, so ink alone could not tell the kinds apart — but the *pair* of arms
+   * and their equal length can. A count reads the frame in progress, because one
+   * change can clear and repaint a canvas more than once; an *empty* state is read
+   * the other way round, as "this change painted no marker", since the last frame
+   * may legitimately be an older one.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  // Every stroked path, with the colour and width it was stroked with. A marker
+  // is one `line` figure per arm, so one stroke call carries one segment; pairing
+  // them by centre is what distinguishes a cross from two stray lines.
+  //
+  // `clearRect` marks a frame boundary: core clears a canvas once before drawing
+  // it, so tagging each stroke with the frame and the canvas it belongs to lets a
+  // count read the paint that is on screen rather than every paint ever made.
+  const strokes = []
+  let pending = []
+  let frame = 0
+  const canvasIds = new WeakMap()
+  let canvasSeq = 0
+  const canvasOf = context => {
+    let id = canvasIds.get(context.canvas)
+    if (id === undefined) { id = ++canvasSeq; canvasIds.set(context.canvas, id) }
+    return id
+  }
+  const proto = CanvasRenderingContext2D.prototype
+  const realClearRect = proto.clearRect
+  proto.clearRect = function (...args) {
+    frame++
+    pending = []
+    return realClearRect.apply(this, args)
+  }
+  const realBeginPath = proto.beginPath
+  proto.beginPath = function () { pending = []; return realBeginPath.call(this) }
+  const realMoveTo = proto.moveTo
+  proto.moveTo = function (x, y) { pending.push({ x, y }); return realMoveTo.call(this, x, y) }
+  const realLineTo = proto.lineTo
+  proto.lineTo = function (x, y) { pending.push({ x, y }); return realLineTo.call(this, x, y) }
+  const realStroke = proto.stroke
+  proto.stroke = function (...args) {
+    if (pending.length > 0) {
+      strokes.push({ color: String(this.strokeStyle).toLowerCase(), width: this.lineWidth, frame, canvas: canvasOf(this), segments: pending.slice() })
+    }
+    return realStroke.apply(this, args)
+  }
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  // The bars have to fall inside the window the chart asks for, so the base is
+  // anchored to the page's own clock rather than to a fixed timestamp: a fixture
+  // whose data is in the future asks for nothing and never loads.
+  const BAR_COUNT = 120
+  const BASE = Math.floor((Date.now() - BAR_COUNT * 60000) / 60000) * 60000
+  const MARKER_COLOR = '#9aa4b2'
+
+  const makeData = () => Array.from({ length: BAR_COUNT }, (_, index) => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.1 * index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+  const DATA = makeData()
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    // The requested window is the whole protocol here — `from`/`to`, not a page
+    // cursor. Answering a narrow window with the *entire* list would append bars
+    // the chart did not ask for, and a wider canvas asks for a wider window: the
+    // counts below are counts of bars, so they would move with the width.
+    getHistoryKLineData: async (_symbol, _period, from, to) =>
+      DATA.filter(bar => bar.timestamp >= from && bar.timestamp <= to).map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // The marker script. `bar_index % 3 == 0` marks 40 of the 120 bars, which is
+  // under the 256 budget, and the three variants differ only in `size`/`offset`.
+  const marked = (extra = '', body = 'hit = bar_index % 3 == 0 ? high : na') =>
+    '//@version=5\n' +
+    "indicator('markers')\n" +
+    body + '\n' +
+    `plotshape(hit, title="equal", style=shape.xcross, location=location.absolute${extra})\n`
+
+  const TINY = marked(', size=size.tiny')
+  const DEFAULT = marked('')
+  const LARGE_SHIFTED = marked(', size=size.large, offset=-1', 'hit = bar_index % 3 == 0 ? low : na')
+
+  // 360 markers in one run: the budget is per run, across every call.
+  const OVER_BUDGET = [
+    '//@version=5',
+    "indicator('too many')",
+    'plotshape(high, location=location.absolute)',
+    'plotshape(low, location=location.absolute)',
+    'plotshape(close, location=location.absolute)',
+    ''
+  ].join('\n')
+
+  const NO_LOCATION = '//@version=5\n' + "indicator('no location')\n" + 'plotshape(close)\n'
+  const AS_VALUE = '//@version=5\n' + "indicator('as value')\n" + 'x = plotshape(close, location=location.absolute)\nplot(x)\n'
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I18.5a fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  const script = (id, source) => [{ id, languageVersion: 5, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  // The recorded log is append-only. `mark`/`markerStrokes` answer "did this
+  // change paint anything at all", which is what an *empty* state needs: the
+  // absence of a marker cannot be read off the last frame, because the last frame
+  // may well be an older one.
+  const mark = () => strokes.length
+  const markerStrokes = from =>
+    strokes.slice(from).filter(stroke => stroke.color === MARKER_COLOR && stroke.width === 1).length
+
+  /**
+   * Every cross the newest frame painted, as `{ pos, x, y, arm }`.
+   *
+   * "Newest frame" and not "newest strokes": a resize can lay the chart out twice
+   * before the next `clearRect`, and a region therefore holds two positions for
+   * the same marker. The frame in progress is the one on screen, so that is the
+   * one a count is about.
+   *
+   * A cross is a horizontal and a vertical segment of equal half-length around
+   * one centre. The halves are matched with a one-pixel tolerance because core
+   * nudges an odd-width stroke by half a pixel on one axis only, which leaves the
+   * two arms' midpoints half a pixel apart. Anything else in the
+   * vertical/horizontal bucket (a grid line, a candle body, a wick) has no partner
+   * and is ignored; a repaint of the same marker collapses on `pos`.
+   */
+  const crosses = () => {
+    const markers = strokes.filter(stroke => stroke.color === MARKER_COLOR && stroke.width === 1)
+    const last = markers[markers.length - 1]
+    if (last === undefined) return []
+    const horizontals = []
+    const verticals = []
+    for (const stroke of markers) {
+      if (stroke.frame !== last.frame || stroke.canvas !== last.canvas) continue
+      let prev = null
+      for (const point of stroke.segments) {
+        if (prev === null) { prev = point; continue }
+        const dx = point.x - prev.x
+        const dy = point.y - prev.y
+        const x = (point.x + prev.x) / 2
+        const y = (point.y + prev.y) / 2
+        prev = point
+        if (Math.abs(dy) < 0.01 && Math.abs(dx) > 0.01) horizontals.push({ x, y, arm: Math.round(Math.abs(dx) / 2) })
+        else if (Math.abs(dx) < 0.01 && Math.abs(dy) > 0.01) verticals.push({ x, y, arm: Math.round(Math.abs(dy) / 2) })
+      }
+    }
+    const found = new Map()
+    for (const arm of horizontals) {
+      const partner = verticals.find(
+        other => other.arm === arm.arm && Math.abs(other.x - arm.x) <= 1 && Math.abs(other.y - arm.y) <= 1
+      )
+      if (partner === undefined) continue
+      const pos = `${Math.round(arm.x)}:${Math.round(arm.y)}`
+      found.set(pos, { pos, x: arm.x, y: arm.y, arm: arm.arm })
+    }
+    return [...found.values()].sort((a, b) => a.x - b.x || a.y - b.y)
+  }
+
+  const timings = {}
+  const startedAt = performance.now()
+  let pro = makePro({ pineScripts: script('tiny', TINY) })
+  timings.constructorMs = Math.round(performance.now() - startedAt)
+  await settle()
+  let statuses = await waitReady(pro)
+
+  // 1) The marker script runs through the real worker.
+  expect(statuses.length === 1 && statuses[0].state === 'ready', 'the v5 marker script reaches ready', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'the marker script reports no diagnostic', String(statuses[0]?.code))
+  expect(statuses[0]?.message === undefined, 'the marker script reports no message', String(statuses[0]?.message))
+
+  // 2) One cross per priced bar, at the size the script named.
+  await settle()
+  const tiny = crosses()
+  expect(tiny.length === 40, 'every priced bar painted one cross', `${tiny.length} crosses`)
+  expect(tiny.every(cross => cross.arm === 3), 'size.tiny draws a three-pixel arm', JSON.stringify(tiny.map(cross => cross.arm).slice(0, 5)))
+  // The screenshot is taken here, while the crosses are on screen: the run ends
+  // with a destroyed instance, so a late capture would be a blank page. The pause
+  // is for the driver, which has to see this state before the next one replaces it.
+  window.__i185aMid = { ok: true }
+  await new Promise(resolve => setTimeout(resolve, 700))
+
+  // 3) The absent size falls back, and moves no marker: the centres are identical.
+  let from = mark()
+  pro.setPineScripts(script('default', DEFAULT))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the default-size script runs', JSON.stringify(statuses))
+  await settle()
+  const normal = crosses()
+  expect(markerStrokes(from) > 0, 'the second run repainted the layer', `${markerStrokes(from)} marker strokes`)
+  expect(normal.length === 40, 'the default size paints the same forty crosses', `${normal.length} crosses`)
+  expect(normal.every(cross => cross.arm === 5), 'an absent size means the five-pixel default', JSON.stringify(normal.map(cross => cross.arm).slice(0, 5)))
+  expect(
+    normal.length === tiny.length && normal.every((cross, index) => cross.pos === tiny[index]?.pos),
+    'the size changed the arm, not the position',
+    `${tiny[0]?.pos} vs ${normal[0]?.pos}`
+  )
+
+  // 4) A negative offset shifts one bar left and drops the one before bar 0.
+  from = mark()
+  pro.setPineScripts(script('shifted', LARGE_SHIFTED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the offset script runs', JSON.stringify(statuses))
+  await settle()
+  const shifted = crosses()
+  expect(shifted.length === 39, 'the marker pushed before bar 0 is absent, not clamped', `${shifted.length} crosses`)
+  expect(shifted.every(cross => cross.arm === 7), 'size.large draws a seven-pixel arm', JSON.stringify(shifted.map(cross => cross.arm).slice(0, 5)))
+  const barWidth = tiny.length > 1 ? (tiny[1].x - tiny[0].x) / 3 : 0
+  expect(
+    barWidth > 0 && shifted.every((cross, index) => Math.abs(cross.x - (tiny[index].x + 2 * barWidth)) <= 2),
+    'every marker sits one bar left of the bar it was computed on',
+    `width ${barWidth.toFixed(2)}, first ${shifted[0]?.x} vs ${tiny[0]?.x}`
+  )
+
+  // 5) The budget is per run: three calls over 120 bars exceed 256, and the
+  //    failure clears the layer rather than leaving the previous markers up.
+  from = mark()
+  pro.setPineScripts(script('over', OVER_BUDGET))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'a run over the marker budget fails', JSON.stringify(statuses))
+  expect(String(statuses[0]?.code ?? '') === 'E_RESOURCE_LIMIT', 'the failure is the resource limit', String(statuses[0]?.code))
+  await settle()
+  expect(markerStrokes(from) === 0, 'a refused run paints no marker at all', `${markerStrokes(from)} marker strokes`)
+
+  // 6) The two argument errors this build owns reach the page.
+  pro.setPineScripts(script('no-location', NO_LOCATION))
+  statuses = await waitReady(pro)
+  expect(String(statuses[0]?.code ?? '') === 'E_PLOTSHAPE_ARGUMENT', 'a call with no location is refused by name', JSON.stringify(statuses))
+  expect(String(statuses[0]?.message ?? '').includes('location=location.absolute'), 'the refusal says what to write instead', String(statuses[0]?.message ?? '').slice(0, 120))
+  pro.setPineScripts(script('as-value', AS_VALUE))
+  statuses = await waitReady(pro)
+  expect(String(statuses[0]?.code ?? '') === 'E_VOID_CALL_VALUE', 'a marker used as a value is refused', JSON.stringify(statuses))
+
+  // 7) The markers come back, and are not user drawings.
+  pro.setPineScripts(script('tiny-again', TINY))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the marker script runs again after the errors', JSON.stringify(statuses))
+  await settle()
+  const again = crosses()
+  expect(again.length === 40, 'the markers are back after the errors', `${again.length} crosses`)
+  expect((pro.getDrawingObjects?.() ?? []).length === 0, 'a marker is not a user drawing', `${pro.getDrawingObjects?.().length} drawings`)
+  const drawingExport = pro.exportDrawingObjects ? pro.exportDrawingObjects() : []
+  expect(Array.isArray(drawingExport) && drawingExport.length === 0, 'the drawing export carries no marker', JSON.stringify(drawingExport).slice(0, 80))
+
+  // 8) The workspace keeps source only — no per-bar values, no heap reference.
+  const workspace = pro.exportWorkspace()
+  expect(Array.isArray(workspace.pineScripts) && workspace.pineScripts.length === 1, 'the workspace keeps the script', JSON.stringify(workspace.pineScripts).slice(0, 80))
+  const serialized = JSON.stringify(workspace)
+  expect(!serialized.includes('"kind":"shape"') && !serialized.includes('ShapeRef'), 'the workspace carries no marker snapshot', serialized.slice(0, 120))
+
+  // 9) Resize repaints the same markers at new pixels, and the round trip puts
+  //    them back where they were.
+  const firstX = again[0]?.x
+  const container = document.querySelector('#chart')
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  const resized = crosses()
+  expect(resized.length === 40, 'a resize keeps every marker', `${resized.length} crosses`)
+  expect(resized[0]?.x !== firstX, 'a resize moved the markers with the bars', `${firstX} -> ${resized[0]?.x}`)
+  container.style.width = '1800px'
+  container.style.height = '520px'
+  await settle()
+  const wider = crosses()
+  expect(wider.length === 40, 'a wider canvas keeps every marker', `${wider.length} crosses`)
+  expect(wider[0]?.x !== resized[0]?.x, 'a wider canvas spreads the markers further apart', `${resized[0]?.x} -> ${wider[0]?.x}`)
+  container.style.width = '900px'
+  await settle()
+  const restored = crosses()
+  expect(
+    restored.length === 40 && restored.every((cross, index) => cross.pos === again[index]?.pos),
+    'the round trip puts every marker back where it was',
+    `${again[0]?.pos} vs ${restored[0]?.pos}`
+  )
+
+  // 10) Data replacement and a period change re-run it over the shorter list.
+  DATA.splice(60)
+  pro.setPeriod({ multiplier: 5, timespan: 'minute', text: '5m' })
+  await settle()
+  pro.setPineScripts(script('tiny-short', TINY))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the marker script still runs after data replacement', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'no diagnostic after data replacement', String(statuses[0]?.code))
+
+  // 11) Removing the script clears the layer; destroy/rebuild leaves no worker.
+  from = mark()
+  pro.setPineScripts([])
+  await settle()
+  expect(markerStrokes(from) === 0, 'removing the script clears every marker', `${markerStrokes(from)} marker strokes`)
+  pro.destroy()
+  expect(terminated.length === created.length, 'every worker was terminated on destroy', `${created.length}/${terminated.length}`)
+
+  // The rebuilt instance runs the shortened list: the data replacement above left
+  // sixty bars, so a third of them — twenty — are marked.
+  pro = makePro({ pineScripts: script('tiny-rebuilt', TINY) })
+  await settle()
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt instance runs the marker script', JSON.stringify(statuses))
+  await settle()
+  const rebuilt = crosses()
+  expect(rebuilt.length === 20, 'the rebuilt instance paints the shortened list', `${rebuilt.length} crosses`)
+  pro.destroy()
+  expect(terminated.length === created.length, 'every worker was terminated after rebuild', `${created.length}/${terminated.length}`)
+  expect(fetches.length === 0, 'no network fetch was made', JSON.stringify(fetches))
+  expect(errors.length === 0, 'no uncaught error was raised', JSON.stringify(errors))
+
+  const passed = checks.filter(item => item.ok).length
+  document.title = passed === checks.length && errors.length === 0 ? 'I18.5a OK' : 'I18.5a FAIL'
+  window.__i185a = {
+    total: checks.length,
+    passed,
+    checks,
+    crosses: { tiny: tiny.length, normal: normal.length, shifted: shifted.length },
+    created: created.length,
+    terminated: terminated.length,
+    errors,
+    timings
+  }
+</script>
+</body>
+</html>

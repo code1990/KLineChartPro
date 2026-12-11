@@ -18,7 +18,7 @@
 
 import { registerOverlay, type DeepPartial, type OverlayCreate, type OverlayStyle, type OverlayTemplate } from 'klinecharts'
 
-import type { PineScriptVisual } from './protocol'
+import type { PineScriptShapeVisual, PineScriptVisual } from './protocol'
 
 /** Prefix of every private group; the script token is appended per script. */
 export const PINE_VISUAL_GROUP_PREFIX = '__pro_pine_visual'
@@ -44,6 +44,34 @@ export const PINE_VISUAL_LINE_OVERLAY_NAME = '__pro_pine_line'
  * mean three things at once.
  */
 export const PINE_VISUAL_LABEL_OVERLAY_NAME = '__pro_pine_label'
+
+/**
+ * Private overlay name of one shape marker.
+ *
+ * A fourth template: a marker is a single cross on one bar, and unlike the other
+ * three it is created once per *bar* rather than once per visual entry — a
+ * `plotshape` is a series, so its overlay count is its marker count.
+ */
+export const PINE_VISUAL_SHAPE_OVERLAY_NAME = '__pro_pine_shape'
+
+/**
+ * Half the arm length of a cross, in pixels, per size the interpreter can name.
+ *
+ * Fixed numbers rather than a font-relative measure: a marker is drawn in pixel
+ * space like the other three figures, so it needs no re-measurement on resize.
+ * `size.auto` never reaches this table — Core writes no `size` for it, and the
+ * absent case falls back to `normal`, which is what "auto" means here.
+ */
+export const PINE_VISUAL_SHAPE_RADII: Readonly<Record<string, number>> = Object.freeze({
+  tiny: 3,
+  small: 4,
+  normal: 5,
+  large: 7,
+  huge: 9
+})
+
+/** The radius when a visual omits `size`. */
+export const PINE_VISUAL_SHAPE_DEFAULT_RADIUS = 5
 
 /**
  * One neutral colour for every level. Deliberately outside
@@ -81,6 +109,8 @@ export function isPineVisualGroup (groupId: string | undefined): boolean {
 interface PineVisualOverlayData {
   label: string
   index: number
+  /** Half-arm length of a marker, in pixels; only a shape uses it. */
+  radius?: number
 }
 
 /**
@@ -210,6 +240,53 @@ export const PINE_VISUAL_LABEL_TEMPLATE: OverlayTemplate = {
   }
 }
 
+/**
+ * The marker template: one cross, drawn around one point.
+ *
+ * Two one-pixel segments rather than a glyph, because there is no font in this
+ * layer and a glyph would need one. The arms are half as long as the size the
+ * script named, and they are drawn in pixel space, so a resize needs no
+ * re-measurement: the point moves, the cross moves with it.
+ *
+ * Exported for the unit tests, for the same reason as the other three templates.
+ */
+export const PINE_VISUAL_SHAPE_TEMPLATE: OverlayTemplate = {
+  name: PINE_VISUAL_SHAPE_OVERLAY_NAME,
+  // One point, so two steps — the same `points + 1` the level and label
+  // templates use.
+  totalStep: 2,
+  lock: true,
+  createPointFigures: ({ coordinates, overlay }) => {
+    const point = coordinates[0]
+    if (typeof point?.x !== 'number' || typeof point.y !== 'number') return []
+    const radius = (overlay.extendData as PineVisualOverlayData | undefined)?.radius
+    const arm =
+      typeof radius === 'number' && Number.isFinite(radius) && radius > 0
+        ? radius
+        : PINE_VISUAL_SHAPE_DEFAULT_RADIUS
+    return [
+      {
+        type: 'line',
+        attrs: {
+          coordinates: [
+            { x: point.x - arm, y: point.y },
+            { x: point.x + arm, y: point.y }
+          ]
+        }
+      },
+      {
+        type: 'line',
+        attrs: {
+          coordinates: [
+            { x: point.x, y: point.y - arm },
+            { x: point.x, y: point.y + arm }
+          ]
+        }
+      }
+    ]
+  }
+}
+
 let registered = false
 /**
  * Registers the private template on the `klinecharts` module Pro itself uses.
@@ -223,6 +300,7 @@ export function registerPineVisualOverlay (): void {
   registerOverlay(PINE_VISUAL_HLINE_TEMPLATE)
   registerOverlay(PINE_VISUAL_LINE_TEMPLATE)
   registerOverlay(PINE_VISUAL_LABEL_TEMPLATE)
+  registerOverlay(PINE_VISUAL_SHAPE_TEMPLATE)
   registered = true
 }
 
@@ -295,6 +373,24 @@ export function createPineVisualLabelStyles (): DeepPartial<OverlayStyle> {
 }
 
 /**
+ * Styles of one marker.
+ *
+ * Solid and one pixel, in the same neutral colour every script output uses: the
+ * marker is a mark the script made, not a plotted series, so it must not borrow a
+ * plot colour. The reference's `color`, `text` and `textcolor` are outside this
+ * slice, which is why there is nothing here the source could have asked for.
+ */
+export function createPineVisualShapeStyles (): DeepPartial<OverlayStyle> {
+  return {
+    line: {
+      color: PINE_VISUAL_HLINE_COLOR,
+      size: 1,
+      style: 'solid'
+    }
+  } as DeepPartial<OverlayStyle>
+}
+
+/**
  * One overlay per level, or `null` when there is nothing to draw.
  *
  * A level with `price: null` is a run that had no bars, so the argument was never
@@ -350,6 +446,12 @@ export function createPineVisualOverlay (visual: PineScriptVisual, groupId: stri
       styles: createPineVisualLineStyles()
     }
   }
+  if (visual.kind === 'shape') {
+    // A shape is one entry and many drawings, so the plural function fans it out.
+    // Reaching here means a caller skipped that step — a bug in this module, not a
+    // payload to draw.
+    throw new Error('a shape expands to one overlay per marker; use createPineShapeOverlays')
+  }
   // A kind this build does not know is a protocol error, not a drawing to skip.
   // `readVisuals` already refuses it, so reaching here means the mirror and the
   // decoder disagree — a state that should fail loudly instead of leaving a
@@ -373,9 +475,50 @@ export function createPineVisualOverlay (visual: PineScriptVisual, groupId: stri
 export function createPineVisualOverlays (visuals: readonly PineScriptVisual[], token: string): Array<OverlayCreate<PineVisualOverlayData>> {
   const groupId = pineVisualGroupId(token)
   const overlays: Array<OverlayCreate<PineVisualOverlayData>> = []
-  visuals.forEach(visual => {
+  for (const visual of visuals) {
+    if (visual.kind === 'shape') {
+      // One entry, many drawings: a shape is a series, so its overlay count is
+      // its marker count and every non-`na` bar gets its own cross. They share
+      // the entry's `index` because that is the entry they came from, and the
+      // bar each sits on is its own `dataIndex`.
+      overlays.push(...createPineShapeOverlays(visual, groupId))
+      continue
+    }
     const overlay = createPineVisualOverlay(visual, groupId)
     if (overlay !== null) overlays.push(overlay)
-  })
+  }
+  return overlays
+}
+
+/**
+ * Every cross one `plotshape` entry draws, in bar order.
+ *
+ * The runtime refuses a fractional bar index and a non-finite price, so the two
+ * gates here are the second ones, exactly like the other kinds: a payload that
+ * got past them would put a marker at a coordinate no bar has. `null` is not a
+ * marker at no price — it is the absence of a marker, so it is skipped.
+ */
+export function createPineShapeOverlays (
+  visual: PineScriptShapeVisual,
+  groupId: string
+): Array<OverlayCreate<PineVisualOverlayData>> {
+  const radius =
+    visual.size === undefined
+      ? PINE_VISUAL_SHAPE_DEFAULT_RADIUS
+      : PINE_VISUAL_SHAPE_RADII[visual.size] ?? PINE_VISUAL_SHAPE_DEFAULT_RADIUS
+  const overlays: Array<OverlayCreate<PineVisualOverlayData>> = []
+  for (let bar = 0; bar < visual.values.length; bar++) {
+    const price = visual.values[bar]
+    if (price === null || !Number.isFinite(price)) continue
+    overlays.push({
+      name: PINE_VISUAL_SHAPE_OVERLAY_NAME,
+      groupId,
+      paneId: 'candle_pane',
+      lock: true,
+      points: [{ dataIndex: bar, value: price }],
+      styles: createPineVisualShapeStyles(),
+      extendData: { label: visual.title, index: visual.index, radius }
+    })
+  }
   return overlays
 }

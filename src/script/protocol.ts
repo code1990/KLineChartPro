@@ -77,7 +77,37 @@ export interface PineScriptLineVisual {
   y2: number
 }
 
-export type PineScriptVisual = PineScriptHlineVisual | PineScriptLabelVisual | PineScriptLineVisual
+export type PineScriptVisual =
+  | PineScriptHlineVisual
+  | PineScriptLabelVisual
+  | PineScriptLineVisual
+  | PineScriptShapeVisual
+
+/**
+ * One `plotshape` call: a marker on each bar that named a price.
+ *
+ * The only tag that is a series rather than a snapshot, because the reference's
+ * `plotshape` is declared once and evaluated per bar — the same shape `plots`
+ * has, in a different list. `values` is therefore exactly `barCount` long, and a
+ * `null` slot is a bar with no marker (`na` in the source, or a marker an
+ * `offset` pushed outside the bar range).
+ *
+ * `style` and `location` are not fields: this tag means "an xcross at an absolute
+ * price", so a second figure would need a second tag. `size` is present only when
+ * the source wrote a size other than `size.auto`, whose meaning is the same as
+ * writing nothing — the consumer's fixed default.
+ */
+export interface PineScriptShapeVisual {
+  kind: 'shape'
+  /** Position in `visuals`; declarations come first, so this is a stable prefix. */
+  index: number
+  /** Title of the call, or `plotshape_<n>` when it had none. */
+  title: string
+  /** One of five sizes; absent when the source asked for the default. */
+  size?: 'tiny' | 'small' | 'normal' | 'large' | 'huge'
+  /** Absolute price per bar, or `null` where the bar draws nothing. */
+  values: Array<number | null>
+}
 
 /**
  * One text anchor that was still alive when the run ended.

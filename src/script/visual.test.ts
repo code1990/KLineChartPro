@@ -18,16 +18,22 @@ import {
   PINE_VISUAL_LINE_OVERLAY_NAME,
   PINE_VISUAL_LINE_TEMPLATE,
   PINE_VISUAL_OVERLAY_NAME,
+  PINE_VISUAL_SHAPE_DEFAULT_RADIUS,
+  PINE_VISUAL_SHAPE_OVERLAY_NAME,
+  PINE_VISUAL_SHAPE_RADII,
+  PINE_VISUAL_SHAPE_TEMPLATE,
+  createPineShapeOverlays,
   createPineVisualLabelStyles,
   createPineVisualLineStyles,
   createPineVisualOverlay,
   createPineVisualOverlays,
+  createPineVisualShapeStyles,
   createPineVisualStyles,
   isPineVisualGroup,
   pineVisualGroupId,
   withoutPineVisuals
 } from './visual'
-import type { PineScriptVisual } from './protocol'
+import type { PineScriptShapeVisual, PineScriptVisual } from './protocol'
 
 const level = (price: number | null, index = 0, title = 'level'): PineScriptVisual => ({
   kind: 'hline',
@@ -51,6 +57,19 @@ const segment = (x1: number, y1: number, x2: number, y2: number, index = 0): Pin
   y1,
   x2,
   y2
+})
+
+const marker = (
+  values: Array<number | null>,
+  index = 0,
+  title = 'marker',
+  size?: PineScriptShapeVisual['size']
+): PineScriptShapeVisual => ({
+  kind: 'shape',
+  index,
+  title,
+  ...(size === undefined ? {} : { size }),
+  values
 })
 
 describe('group identity', () => {
@@ -370,5 +389,163 @@ describe('a segment', () => {
       { dataIndex: 3, value: 5 },
       { dataIndex: 3, value: 5 }
     ])
+  })
+})
+
+describe('a marker', () => {
+  test('one entry draws one cross per priced bar, and nothing for a null one', () => {
+    // I18.5a: a `plotshape` is a series, so its overlay count is its marker
+    // count. `null` is the absence of a marker (`na`, or an `offset` that left
+    // the bar range), so it must not become a cross at price zero.
+    const overlays = createPineShapeOverlays(marker([101, null, 103], 0, 'highs'), pineVisualGroupId('1:a:x'))
+    expect(overlays).toHaveLength(2)
+    expect(overlays.map(overlay => overlay.points)).toEqual([
+      [{ dataIndex: 0, value: 101 }],
+      [{ dataIndex: 2, value: 103 }]
+    ])
+    expect(overlays.map(overlay => overlay.name)).toEqual([
+      PINE_VISUAL_SHAPE_OVERLAY_NAME,
+      PINE_VISUAL_SHAPE_OVERLAY_NAME
+    ])
+    expect(overlays.every(overlay => overlay.groupId === pineVisualGroupId('1:a:x'))).toBe(true)
+    expect(overlays.every(overlay => overlay.paneId === 'candle_pane' && overlay.lock === true)).toBe(true)
+  })
+
+  test('every cross of one entry carries that entry index, not its own bar', () => {
+    // The bar a cross sits on is its own `dataIndex`; the `index` in
+    // `extendData` is the entry the crosses came from. Reusing the bar number
+    // there would make two markers of one call look like two entries.
+    const overlays = createPineShapeOverlays(marker([1, 2, 3], 4, 'highs'), 'g')
+    expect(overlays.map(overlay => overlay.extendData?.index)).toEqual([4, 4, 4])
+    expect(overlays.map(overlay => overlay.extendData?.label)).toEqual(['highs', 'highs', 'highs'])
+    expect(overlays.map(overlay => overlay.points?.[0]?.dataIndex)).toEqual([0, 1, 2])
+  })
+
+  test('the size becomes the half-arm length the template draws', () => {
+    // The numbers are written out here rather than read off the table: a test that
+    // took its expectation from the table would agree with a table that gave every
+    // size the same arm, which is exactly the bug it is meant to catch.
+    expect(PINE_VISUAL_SHAPE_RADII).toEqual({ tiny: 3, small: 4, normal: 5, large: 7, huge: 9 })
+    expect(PINE_VISUAL_SHAPE_DEFAULT_RADIUS).toBe(5)
+    const arms: Array<[PineScriptShapeVisual['size'], number]> = [
+      ['tiny', 3],
+      ['small', 4],
+      ['normal', 5],
+      ['large', 7],
+      ['huge', 9]
+    ]
+    for (const [size, radius] of arms) {
+      const [overlay] = createPineShapeOverlays(marker([5], 0, 'm', size), 'g')
+      expect(overlay?.extendData?.radius).toBe(radius)
+    }
+    const [absent] = createPineShapeOverlays(marker([5]), 'g')
+    expect(absent?.extendData?.radius).toBe(5)
+  })
+
+  test('a size name outside the table falls back instead of drawing a NaN arm', () => {
+    // The decoder already refuses it, so this is the second gate: a radius of
+    // `undefined` would make the template draw at NaN coordinates.
+    const [overlay] = createPineShapeOverlays(
+      { kind: 'shape', index: 0, title: 'm', size: 'enormous' as never, values: [5] },
+      'g'
+    )
+    expect(overlay?.extendData?.radius).toBe(5)
+  })
+
+  test('a value that is not a finite number is dropped, not drawn', () => {
+    const overlays = createPineShapeOverlays(
+      marker([1, Number.NaN, Number.POSITIVE_INFINITY, 4]),
+      'g'
+    )
+    expect(overlays.map(overlay => overlay.points?.[0])).toEqual([
+      { dataIndex: 0, value: 1 },
+      { dataIndex: 3, value: 4 }
+    ])
+  })
+
+  test('an entry with no priced bar draws no overlay at all', () => {
+    // A script whose condition was never true is a script with nothing to draw;
+    // an empty array is the truthful answer and matches `createPineVisualOverlays`.
+    expect(createPineShapeOverlays(marker([null, null]), 'g')).toEqual([])
+    expect(createPineShapeOverlays(marker([]), 'g')).toEqual([])
+  })
+
+  test('the plural layer fans a shape out and keeps entry order around it', () => {
+    // A shape sits between a level and a line in interpreter order, so its
+    // crosses have to appear between them, not after every other kind.
+    const overlays = createPineVisualOverlays(
+      [level(50, 0, 'level'), marker([null, 101, 102], 1, 'highs'), segment(0, 10, 2, 20, 2)],
+      'g'
+    )
+    expect(overlays.map(overlay => overlay.name)).toEqual([
+      PINE_VISUAL_OVERLAY_NAME,
+      PINE_VISUAL_SHAPE_OVERLAY_NAME,
+      PINE_VISUAL_SHAPE_OVERLAY_NAME,
+      PINE_VISUAL_LINE_OVERLAY_NAME
+    ])
+    expect(overlays.map(overlay => overlay.extendData?.index ?? null)).toEqual([0, 1, 1, null])
+  })
+
+  test('the singular builder refuses a shape instead of drawing one cross', () => {
+    // One entry, many drawings: reaching the singular builder means a caller
+    // skipped the fan-out. Drawing the first marker would silently drop the rest.
+    expect(() => createPineVisualOverlay(marker([1, 2]) as PineScriptVisual, 'g')).toThrow(
+      /a shape expands to one overlay per marker; use createPineShapeOverlays/
+    )
+  })
+
+  test('the template draws two one-pixel arms around its point', () => {
+    expect(PINE_VISUAL_SHAPE_TEMPLATE.totalStep).toBe(2)
+    expect(PINE_VISUAL_SHAPE_TEMPLATE.name).toBe(PINE_VISUAL_SHAPE_OVERLAY_NAME)
+    const figures = PINE_VISUAL_SHAPE_TEMPLATE.createPointFigures?.({
+      overlay: { extendData: { label: 'm', index: 0, radius: 4 } },
+      coordinates: [{ x: 40, y: 80 }]
+    } as never) as Array<{ type: string, attrs: { coordinates: Array<{ x: number, y: number }> } }>
+    expect(figures).toHaveLength(2)
+    expect(figures.every(figure => figure.type === 'line')).toBe(true)
+    expect(figures[0]?.attrs.coordinates).toEqual([{ x: 36, y: 80 }, { x: 44, y: 80 }])
+    expect(figures[1]?.attrs.coordinates).toEqual([{ x: 40, y: 76 }, { x: 40, y: 84 }])
+  })
+
+  test('the template falls back to the default arm when no radius survives', () => {
+    const figures = PINE_VISUAL_SHAPE_TEMPLATE.createPointFigures?.({
+      overlay: { extendData: { label: 'm', index: 0 } },
+      coordinates: [{ x: 10, y: 20 }]
+    } as never) as Array<{ attrs: { coordinates: Array<{ x: number, y: number }> } }>
+    expect(figures).toHaveLength(2)
+    expect(figures[0]?.attrs.coordinates).toEqual([{ x: 5, y: 20 }, { x: 15, y: 20 }])
+    expect(figures[1]?.attrs.coordinates).toEqual([{ x: 10, y: 15 }, { x: 10, y: 25 }])
+  })
+
+  test('the template draws nothing when the point has no coordinate', () => {
+    // A half-resolved point would draw a cross at (0, 0), which is a mark the
+    // script never asked for.
+    expect(PINE_VISUAL_SHAPE_TEMPLATE.createPointFigures?.({ coordinates: [] } as never)).toEqual([])
+    expect(PINE_VISUAL_SHAPE_TEMPLATE.createPointFigures?.({ coordinates: [{ x: 10 }] } as never)).toEqual([])
+    expect(PINE_VISUAL_SHAPE_TEMPLATE.createPointFigures?.({ coordinates: [{ y: 20 }] } as never)).toEqual([])
+  })
+
+  test('a marker is solid, one pixel, and the same neutral colour as the rest', () => {
+    const styles = createPineVisualShapeStyles()
+    expect(styles.line).toMatchObject({ color: PINE_VISUAL_HLINE_COLOR, size: 1, style: 'solid' })
+  })
+
+  test('four kinds coexist in one layer, each with its own template', () => {
+    const overlays = createPineVisualOverlays(
+      [
+        level(50, 0, 'level'),
+        marker([100], 1, 'highs'),
+        segment(0, 100, 1, 101, 2),
+        anchor(2, 102, 'entry', 3)
+      ],
+      'g'
+    )
+    expect(overlays.map(overlay => overlay.name)).toEqual([
+      PINE_VISUAL_OVERLAY_NAME,
+      PINE_VISUAL_SHAPE_OVERLAY_NAME,
+      PINE_VISUAL_LINE_OVERLAY_NAME,
+      PINE_VISUAL_LABEL_OVERLAY_NAME
+    ])
+    expect(overlays.every(overlay => overlay.groupId === pineVisualGroupId('g'))).toBe(true)
   })
 })

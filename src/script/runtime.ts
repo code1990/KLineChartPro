@@ -48,6 +48,7 @@ import {
   toPineScriptBars,
   type PineScriptBar,
   type PineScriptDiagnostic,
+  type PineScriptShapeVisual,
   type PineScriptVisual,
   type PineScriptWorkerRequest,
   type PineScriptWorkerResponse
@@ -198,11 +199,28 @@ function emptyPoints (length: number): PineScriptPoint[] {
 const HLINE_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'price', 'title'])
 const LABEL_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'text', 'x', 'y'])
 const LINE_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'x1', 'x2', 'y1', 'y2'])
+const SHAPE_VISUAL_KEYS: readonly string[] = Object.freeze(['index', 'kind', 'title', 'values'])
+/** The one visual field a writer may omit; every other key is required. */
+const SHAPE_VISUAL_OPTIONAL_KEYS: readonly string[] = Object.freeze(['size'])
+/** The five sizes Core can name; `auto` never reaches the wire. */
+const SHAPE_SIZES: ReadonlySet<string> = new Set(['tiny', 'small', 'normal', 'large', 'huge'])
 
 /** Whether a record carries exactly `keys` as its own enumerable keys. */
 function hasOnlyKeys (value: Record<string, unknown>, keys: readonly string[]): boolean {
   const own = Object.keys(value)
   return own.length === keys.length && keys.every(key => Object.prototype.hasOwnProperty.call(value, key))
+}
+
+/** Whether a record carries every required key and nothing outside them plus `optional`. */
+function hasKeysWithin (
+  value: Record<string, unknown>,
+  required: readonly string[],
+  optional: readonly string[]
+): boolean {
+  for (const key of Object.keys(value)) {
+    if (!required.includes(key) && !optional.includes(key)) return false
+  }
+  return required.every(key => Object.prototype.hasOwnProperty.call(value, key))
 }
 
 /** Values per plot → Core points, one per bar, only finite values kept. */
@@ -547,7 +565,7 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
       values.push(series)
       titles.push(typeof plot?.title === 'string' ? plot.title : `plot ${slot + 1}`)
     }
-    const visuals = this.readVisuals(success.visuals)
+    const visuals = this.readVisuals(success.visuals, pending.barCount)
     if (visuals === null) {
       this.setError(entry, { code: 'E_PROTOCOL', message: 'The worker returned a malformed visual output.', line: 1, column: 1 })
       pending.resolve(emptyPoints(pending.barCount))
@@ -601,7 +619,7 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
    * draw a chart that disagrees with the source — and the caller turns that into
    * `E_PROTOCOL` and an empty layer.
    */
-  private readVisuals (value: unknown): PineScriptVisual[] | null {
+  private readVisuals (value: unknown, barCount: number): PineScriptVisual[] | null {
     if (!Array.isArray(value)) return null
     const visuals: PineScriptVisual[] = []
     for (let index = 0; index < value.length; index++) {
@@ -629,6 +647,34 @@ class PineScriptRuntimeImpl implements PineScriptRuntime {
         if (typeof y !== 'number' || !Number.isFinite(y)) return null
         if (typeof text !== 'string' || text.length === 0) return null
         visuals.push({ kind: 'label', index, x, y, text })
+        continue
+      }
+      if (kind === 'shape') {
+        if (!hasKeysWithin(raw, SHAPE_VISUAL_KEYS, SHAPE_VISUAL_OPTIONAL_KEYS)) return null
+        const title = raw['title']
+        const values = raw['values']
+        if (typeof title !== 'string') return null
+        // A shape is a per-bar series, so its length is the same promise a plot
+        // makes; a shorter payload would silently move every marker after the gap.
+        if (!Array.isArray(values) || values.length !== barCount) return null
+        const series: Array<number | null> = new Array(values.length)
+        for (let slot = 0; slot < values.length; slot++) {
+          const value = values[slot]
+          if (value === null) {
+            series[slot] = null
+          } else if (typeof value === 'number' && Number.isFinite(value)) {
+            series[slot] = value
+          } else {
+            return null
+          }
+        }
+        const size = raw['size']
+        if (size === undefined) {
+          visuals.push({ kind: 'shape', index, title, values: series })
+          continue
+        }
+        if (typeof size !== 'string' || !SHAPE_SIZES.has(size)) return null
+        visuals.push({ kind: 'shape', index, title, size: size as PineScriptShapeVisual['size'], values: series })
         continue
       }
       if (kind === 'line') {

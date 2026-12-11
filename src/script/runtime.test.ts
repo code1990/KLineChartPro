@@ -8,7 +8,7 @@
  */
 
 import type { KLineData } from 'klinecharts'
-import { parse, run, type WorkerPort } from 'pine-script-ts'
+import { parse, run, type ShapeOutput, type WorkerPort } from 'pine-script-ts'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { compilePineScriptDeclarations, type PineScriptCompiled } from './declaration'
@@ -1299,5 +1299,137 @@ describe('the I18.4 array contract over the wire', () => {
     if (!first.ok || !second.ok) return
     expect(second.plots[0]?.values).toEqual(first.plots[0]?.values)
     expect(second.plots[2]?.values).toEqual(first.plots[2]?.values)
+  })
+})
+
+/**
+ * I18.5a over the Pro boundary.
+ *
+ * A marker is a per-bar series inside `visuals`, so this page has two things only
+ * it can check: that a `//@version=5` source using the three constant namespaces
+ * crosses the boundary unchanged, and that a `shape` payload is held to the same
+ * length and key rules as a plot before anything is drawn. The numbers come from
+ * core in the third test — the page must not be inventing markers the interpreter
+ * would not have produced.
+ */
+describe('the I18.5a marker contract over the wire', () => {
+  const SOURCE = [
+    '//@version=5',
+    "indicator('markers', overlay=true)",
+    'hit = bar_index % 2 == 0 ? high : na',
+    'plotshape(hit, title="equal", style=shape.xcross, location=location.absolute)',
+    'plotshape(low, title="low", location=location.absolute, offset=-1, size=size.tiny)',
+    'plot(close)',
+    ''
+  ].join('\n')
+
+  function barsOf (count: number): KLineData[] {
+    return Array.from({ length: count }, (_, index) => ({
+      timestamp: 1_700_000_000_000 + index * 60_000,
+      open: 10 + index,
+      high: 11 + index,
+      low: 9 + index,
+      close: 10.5 + index,
+      volume: 1
+    }))
+  }
+
+  function startI185 (): {
+    runtime: PineScriptRuntime
+    workers: FakeWorker[]
+    handle: PineScriptHandle
+    template: ReturnType<typeof createPineScriptTemplate>
+  } {
+    const workers: FakeWorker[] = []
+    const ready: PineScriptHandle[] = []
+    const compiled = compilePineScriptDeclarations([{ id: 'i185', languageVersion: 5, source: SOURCE, visible: true }])
+    if (!compiled.ok || compiled.scripts[0] === undefined) throw new Error('the I18.5a script failed to compile')
+    const runtime = createPineScriptRuntime({
+      createWorker: () => {
+        const worker = new FakeWorker()
+        workers.push(worker)
+        return worker
+      },
+      onScriptReady: handle => { ready.push(handle) }
+    })
+    runtimes.push(runtime)
+    runtime.apply([compiled.scripts[0]])
+    const probe = workers[0]?.last
+    // The probe runs on two synthetic bars, so its answer must be two slots long.
+    workers[0]?.reply({ ...(resultOf([[null, null]], ['plot_1']) as object), id: probe?.id ?? '' })
+    const handle = ready[0]
+    if (handle === undefined) throw new Error('the probe did not report the plot slots')
+    return { runtime, workers, handle, template: createPineScriptTemplate(handle.name, handle.shortName, handle.titles) }
+  }
+
+  const shape = (values: Array<number | null>, size?: string): unknown => ({
+    kind: 'shape',
+    index: 0,
+    title: 'equal',
+    values,
+    ...(size === undefined ? {} : { size })
+  })
+
+  test('the v5 marker source reaches the worker verbatim, constants included', () => {
+    const h = startI185()
+    expect(h.workers[0]?.last.source).toBe(SOURCE)
+    expect(h.workers[0]?.last.source).toContain('style=shape.xcross')
+    expect(h.workers[0]?.last.source).toContain('location=location.absolute')
+    expect((h.workers[0]?.last as { languageProfile?: number }).languageProfile).toBe(5)
+  })
+
+  test('a result carrying markers is accepted as ready, and carries no size when none was named', async () => {
+    const h = startI185()
+    const pending = h.template.calc(barsOf(2), { extendData: h.handle.token } as never)
+    h.workers[0]?.reply({
+      kind: 'result',
+      id: h.workers[0].last.id,
+      result: {
+        ok: true,
+        barCount: 2,
+        metadata: { title: 'markers' },
+        plots: [{ title: 'plot_1', values: [10.5, 11.5] }],
+        visuals: [shape([11, null], 'tiny')]
+      }
+    })
+    await pending
+    expect(h.runtime.getStatuses()[0]?.state).toBe('ready')
+    expect(h.runtime.getStatuses()[0]?.code).toBeUndefined()
+    const announced = h.runtime.getVisuals('i185')
+    expect(announced).toEqual([{ kind: 'shape', index: 0, title: 'equal', size: 'tiny', values: [11, null] }])
+  })
+
+  test('core decides where the markers go, and the payload is only data', () => {
+    const parsed = parse(SOURCE)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const result = run(parsed.program, barsOf(4) as never)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const shapes = result.visuals.filter((visual): visual is ShapeOutput => visual.kind === 'shape')
+    expect(shapes.map(entry => entry.title)).toEqual(['equal', 'low'])
+    // Every second bar marks its high; the low call shifts one bar to the left and
+    // drops the marker bar 0 would have pushed before the first bar.
+    expect(shapes[0]).toMatchObject({ values: [11, null, 13, null] })
+    expect(shapes[1]).toMatchObject({ size: 'tiny', values: [10, 11, 12, null] })
+    expect(JSON.stringify(result)).not.toContain('ShapeRef')
+  })
+
+  test('a marker payload that disagrees with the bars is refused before it is drawn', async () => {
+    const malformed: unknown[][] = [
+      // shorter than barCount
+      [shape([11])],
+      // a size Core cannot write
+      [shape([11, null], 'gigantic')],
+      // a key this build never writes
+      [{ ...(shape([11, null]) as object), colour: '#ff0000' }]
+    ]
+    for (const visuals of malformed) {
+      const h = startI185()
+      const pending = h.template.calc(barsOf(2), { extendData: h.handle.token } as never)
+      h.workers[0]?.reply({ ...(resultOf([[1, 2]], ['plot_1'], visuals) as object), id: h.workers[0].last.id })
+      await pending
+      expect(h.runtime.getStatuses()[0]?.code).toBe('E_PROTOCOL')
+    }
   })
 })
