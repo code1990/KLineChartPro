@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I19.5 production-build fixture: v6 baseline closure over a real worker.
+   *
+   * The page only asks what a browser can answer:
+   *   - a legal v6 script (default for step, explicit descending by, lazy and/or,
+   *     close[1]) reaches ready and paints its red rectangle;
+   *   - a loop-body request.security is refused with E_REQUEST_UNSUPPORTED at the
+   *     request token and clears the previous layer;
+   *   - the legal script recovers, survives a data replacement and a resize,
+   *   - destroy leaves no worker behind and a rebuilt chart runs again;
+   *   - zero console errors, zero fetch, worker created/terminated balanced.
+   */
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  const swatch = document.createElement('canvas').getContext('2d')
+  const canonical = color => {
+    swatch.strokeStyle = '#000000'
+    swatch.strokeStyle = color
+    return String(swatch.strokeStyle).toLowerCase()
+  }
+
+  const rects = []
+  let pendingRect = null
+  let frame = 0
+  const proto = CanvasRenderingContext2D.prototype
+  const realClearRect = proto.clearRect
+  proto.clearRect = function (...args) {
+    frame++
+    pendingRect = null
+    return realClearRect.apply(this, args)
+  }
+  const realBeginPath = proto.beginPath
+  proto.beginPath = function () { pendingRect = null; return realBeginPath.call(this) }
+  const realRect = proto.rect
+  proto.rect = function (x, y, width, height) {
+    pendingRect = { x, y, width, height }
+    return realRect.call(this, x, y, width, height)
+  }
+  const realRoundRect = proto.roundRect
+  if (typeof realRoundRect === 'function') {
+    proto.roundRect = function (x, y, width, height, radii) {
+      pendingRect = { x, y, width, height }
+      return realRoundRect.call(this, x, y, width, height, radii)
+    }
+  }
+  const realStroke = proto.stroke
+  proto.stroke = function (...args) {
+    if (pendingRect !== null) {
+      rects.push({ ...pendingRect, color: canonical(this.strokeStyle), frame })
+      pendingRect = null
+    }
+    return realStroke.apply(this, args)
+  }
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  const BAR_COUNT = 120
+  const BASE = Math.floor((Date.now() - BAR_COUNT * 60000) / 60000) * 60000
+  const RED = canonical('#ff0000')
+
+  const DATA = Array.from({ length: BAR_COUNT }, (_, index) => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.1 * index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async (_symbol, _period, from, to) =>
+      DATA.filter(bar => bar.timestamp >= from && bar.timestamp <= to).map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  const LEGAL = [
+    '//@version=6',
+    "indicator('v6', overlay=true)",
+    'var zone = box.new(95, 104, 110, 101, #ff0000)',
+    'down = 0',
+    'for i = 3 to 0',
+    '    down := down + 1',
+    'up = 0',
+    'for i = 3 to 0 by -1',
+    '    up := up + i',
+    'safe = false and nz(true)',
+    'plot(close[1])',
+    'plot(up)',
+    ''
+  ].join('\n')
+
+  const REFUSED = [
+    '//@version=6',
+    "indicator('loop')",
+    'total = 0',
+    'for i = 0 to 1',
+    '    x = request.security("TEST.SH", "15", close)',
+    '    total := total + x',
+    'plot(total)',
+    ''
+  ].join('\n')
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I19.5 fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+  const script = (id, source) => [{ id, languageVersion: 6, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  const redSince = from => rects.filter(rect => rect.color === RED && rect.frame > from).length
+  const digest = () => rects.filter(rect => rect.frame > 0).map(rect => [rect.x, rect.y, rect.width, rect.height, rect.frame].join(',')).join(';')
+
+  let pro = makePro({ pineScripts: script('legal', LEGAL) })
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0]?.state === 'ready', 'a legal v6 script reaches ready', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'no diagnostic for the legal v6 script', String(statuses[0]?.code))
+  await settle()
+  expect(redSince(0) >= 1, 'the legal v6 script paints its rectangle', `${redSince(0)} red strokes`)
+
+  const refusalFrame = frame
+  pro.setPineScripts(script('refused', REFUSED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'a loop request fails the run', JSON.stringify(statuses))
+  expect(statuses[0]?.code === 'E_REQUEST_UNSUPPORTED', 'the code names the loop rule', String(statuses[0]?.code))
+  expect(String(statuses[0]?.message ?? '').includes('inside a loop'), 'the message says it is a loop', String(statuses[0]?.message))
+  expect(statuses[0]?.line === 5 && statuses[0]?.column === 9, 'the position points at the request token', `${String(statuses[0]?.line)}:${String(statuses[0]?.column)}`)
+  await settle()
+  expect(redSince(refusalFrame) === 0, 'a refused run paints nothing', `${redSince(refusalFrame)} rectangles after the refusal`)
+
+  const againFrame = frame
+  pro.setPineScripts(script('legal-again', LEGAL))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the legal v6 script runs again', JSON.stringify(statuses))
+  await settle()
+  expect(redSince(againFrame) >= 1, 'the rectangle is painted again', `${redSince(againFrame)} rectangles after the error`)
+
+  // Data replacement: a shorter bar list re-runs the script over the new data.
+  const replaceFrame = frame
+  DATA.pop()
+  DATA.pop()
+  pro.setPineScripts(script('legal-replaced', LEGAL))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the legal v6 script runs over replaced data', JSON.stringify(statuses))
+  await settle()
+  expect(redSince(replaceFrame) >= 1, 'the replaced data repaints the rectangle', `${redSince(replaceFrame)} rectangles after replacement`)
+
+  // Resize: the chart lays out and repaints at the new size.
+  const container = document.querySelector('#chart')
+  const beforeResize = digest()
+  const resizeFrame = frame
+  container.style.width = '700px'
+  container.style.height = '400px'
+  await settle()
+  await settle()
+  expect(redSince(resizeFrame) >= 1, 'resize repaints the rectangle', `${redSince(resizeFrame)} rectangles after resize`)
+  expect(digest() !== beforeResize, 'resize changes the painted geometry', 'same digest')
+  container.style.width = '900px'
+  container.style.height = '520px'
+  await settle()
+
+  pro.destroy()
+  expect(terminated.length === created.length, 'destroy terminates every worker', `${created.length}/${terminated.length}`)
+  const rebuiltFrame = frame
+  pro = makePro({ pineScripts: script('rebuilt', LEGAL) })
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt instance runs the script', JSON.stringify(statuses))
+  await settle()
+  expect(redSince(rebuiltFrame) >= 1, 'the rebuilt instance paints its rectangle', `${redSince(rebuiltFrame)} rectangles after rebuild`)
+  pro.destroy()
+  expect(terminated.length === created.length, 'the rebuilt instance leaves no worker behind', `${created.length}/${terminated.length}`)
+
+  expect(fetches.length === 0, 'no network request was made', JSON.stringify(fetches).slice(0, 80))
+  expect(errors.length === 0, 'no uncaught error reached the page', JSON.stringify(errors).slice(0, 120))
+
+  const failed = checks.filter(check => !check.ok)
+  document.title = failed.length === 0 ? 'I19.5 OK' : `I19.5 FAIL ${failed.length}`
+  window.__i195 = { passed: failed.length === 0, checks, errors, created: created.length, terminated: terminated.length, fetches: fetches.length }
+</script>
+</body>
+</html>
