@@ -31,6 +31,7 @@
    */
   const created = []
   const terminated = []
+  const calculatedBarCounts = []
   const RealWorker = window.Worker
   class CountingWorker extends RealWorker {
     constructor (...args) {
@@ -38,6 +39,12 @@
       created.push(1)
       const terminate = this.terminate.bind(this)
       this.terminate = () => { terminated.push(1); terminate() }
+    }
+    postMessage (message, ...args) {
+      if (message?.kind === 'run' && Array.isArray(message.bars) && message.bars.length > 2) {
+        calculatedBarCounts.push(message.bars.length)
+      }
+      return super.postMessage(message, ...args)
     }
   }
   window.Worker = CountingWorker
@@ -173,6 +180,15 @@
     return pro.getPineScriptStatuses()
   }
 
+  const waitFor = async (predicate, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      if (predicate()) return true
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return predicate()
+  }
+
   const redSince = from => rects.filter(rect => rect.color === RED && rect.frame > from).length
   const digest = () => rects.filter(rect => rect.frame > 0).map(rect => [rect.x, rect.y, rect.width, rect.height, rect.frame].join(',')).join(';')
 
@@ -192,7 +208,6 @@
   expect(statuses[0]?.line === 5 && statuses[0]?.column === 9, 'the position points at the request token', `${String(statuses[0]?.line)}:${String(statuses[0]?.column)}`)
   await settle()
   expect(redSince(refusalFrame) === 0, 'a refused run paints nothing', `${redSince(refusalFrame)} rectangles after the refusal`)
-
   const againFrame = frame
   pro.setPineScripts(script('legal-again', LEGAL))
   statuses = await waitReady(pro)
@@ -200,11 +215,15 @@
   await settle()
   expect(redSince(againFrame) >= 1, 'the rectangle is painted again', `${redSince(againFrame)} rectangles after the error`)
 
-  // Data replacement: a shorter bar list re-runs the script over the new data.
+  // Data replacement: force the public data-loader path, then observe the
+  // actual calculation request rather than trusting the mutable feed closure.
   const replaceFrame = frame
+  const replacementRuns = calculatedBarCounts.length
   DATA.pop()
   DATA.pop()
-  pro.setPineScripts(script('legal-replaced', LEGAL))
+  const reloaded = await pro.setDateRange({ from: DATA[0].timestamp, to: BASE + (BAR_COUNT - 1) * 60000 })
+  expect(reloaded, 'the shorter date range reloads data through the public API', String(reloaded))
+  expect(await waitFor(() => calculatedBarCounts.slice(replacementRuns).includes(BAR_COUNT - 2)), 'the replacement sends 118 bars to the real Worker', JSON.stringify(calculatedBarCounts.slice(replacementRuns)))
   statuses = await waitReady(pro)
   expect(statuses[0]?.state === 'ready', 'the legal v6 script runs over replaced data', JSON.stringify(statuses))
   await settle()
@@ -240,7 +259,7 @@
 
   const failed = checks.filter(check => !check.ok)
   document.title = failed.length === 0 ? 'I19.5 OK' : `I19.5 FAIL ${failed.length}`
-  window.__i195 = { passed: failed.length === 0, checks, errors, created: created.length, terminated: terminated.length, fetches: fetches.length }
+  window.__i195 = { passed: failed.length === 0, checks, errors, created: created.length, terminated: terminated.length, fetches: fetches.length, calculatedBarCounts }
 </script>
 </body>
 </html>
