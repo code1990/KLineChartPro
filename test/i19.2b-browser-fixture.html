@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/KLineChartPro/dist/klinecharts-pro.css">
+  <script>window.process = { env: { NODE_ENV: 'production' } }</script>
+  <script type="importmap">
+    { "imports": { "klinecharts": "/KLineChart/dist/index.esm.js" } }
+  </script>
+  <style>
+    html, body { margin: 0; background: #fff; }
+    #chart { width: 900px; height: 520px; }
+  </style>
+</head>
+<body>
+<div id="chart"></div>
+<script type="module">
+  /*
+   * I19.2b production-build fixture: a literal has no history, over a real worker.
+   *
+   * Core owns the rule, so no number here is compared to a number from Core. The
+   * page is asked only what a browser can answer:
+   *
+   *   - a legal script that reads `close[1]` still reaches `ready` and still paints
+   *     its rectangle (the slice did not break the pipeline it sits in),
+   *   - a script that reads `6[1]` reaches `error` with `E_LITERAL_HISTORY` and its
+   *     line/column, and the previous layer is cleared rather than left standing,
+   *   - the legal script draws again afterwards, and destroying the chart leaves no
+   *     worker behind while a rebuilt one draws again.
+   *
+   * The box sits in the visible tail of the series: the chart opens scrolled to the
+   * right, so a box at bar 0 would be painted legally and invisibly.
+   */
+
+  const created = []
+  const terminated = []
+  const RealWorker = window.Worker
+  class CountingWorker extends RealWorker {
+    constructor (...args) {
+      super(...args)
+      created.push(1)
+      const terminate = this.terminate.bind(this)
+      this.terminate = () => { terminated.push(1); terminate() }
+    }
+  }
+  window.Worker = CountingWorker
+
+  // Canvas keeps the serialised form of a colour, not the string it was given.
+  const swatch = document.createElement('canvas').getContext('2d')
+  const canonical = color => {
+    swatch.strokeStyle = '#000000'
+    swatch.strokeStyle = color
+    return String(swatch.strokeStyle).toLowerCase()
+  }
+
+  const rects = []
+  let pendingRect = null
+  let frame = 0
+  const proto = CanvasRenderingContext2D.prototype
+  const realClearRect = proto.clearRect
+  proto.clearRect = function (...args) {
+    frame++
+    pendingRect = null
+    return realClearRect.apply(this, args)
+  }
+  const realBeginPath = proto.beginPath
+  proto.beginPath = function () { pendingRect = null; return realBeginPath.call(this) }
+  const realRect = proto.rect
+  proto.rect = function (x, y, width, height) {
+    pendingRect = { x, y, width, height }
+    return realRect.call(this, x, y, width, height)
+  }
+  // The built chart draws a `rect` figure through `roundRect` (with a zero
+  // radius, which is a plain rectangle). Hooking only `rect` therefore sees
+  // nothing at all while the rectangle is on screen — the trap this fixture fell
+  // into first.
+  const realRoundRect = proto.roundRect
+  if (typeof realRoundRect === 'function') {
+    proto.roundRect = function (x, y, width, height, radii) {
+      pendingRect = { x, y, width, height }
+      return realRoundRect.call(this, x, y, width, height, radii)
+    }
+  }
+  const realStroke = proto.stroke
+  proto.stroke = function (...args) {
+    if (pendingRect !== null) {
+      rects.push({ ...pendingRect, color: canonical(this.strokeStyle), frame })
+      pendingRect = null
+    }
+    return realStroke.apply(this, args)
+  }
+
+  const fetches = []
+  const realFetch = window.fetch.bind(window)
+  window.fetch = (...args) => { fetches.push(String(args[0])); return realFetch(...args) }
+
+  const { KLineChartPro } = await import('/KLineChartPro/dist/klinecharts-pro.js')
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(String(event.message)))
+  window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+
+  const PERIOD_1M = { multiplier: 1, timespan: 'minute', text: '1m' }
+  const BAR_COUNT = 120
+  const BASE = Math.floor((Date.now() - BAR_COUNT * 60000) / 60000) * 60000
+  const RED = canonical('#ff0000')
+
+  const DATA = Array.from({ length: BAR_COUNT }, (_, index) => {
+    const close = 100 + 6 * Math.sin(2 * Math.PI * index / 12) + 0.1 * index
+    return {
+      timestamp: BASE + index * 60000,
+      open: close - 1,
+      high: close + 2,
+      low: close - 2,
+      close,
+      volume: 100 + (index % 5)
+    }
+  })
+
+  const datafeed = {
+    searchSymbols: async () => [],
+    getHistoryKLineData: async (_symbol, _period, from, to) =>
+      DATA.filter(bar => bar.timestamp >= from && bar.timestamp <= to).map(bar => ({ ...bar })),
+    subscribe: () => {},
+    unsubscribe: () => {}
+  }
+
+  // Legal: one rectangle plus `close[1]`. Two things the slice must not have hurt.
+  const LEGAL = [
+    '//@version=6',
+    "indicator('legal', overlay=true)",
+    'var zone = box.new(95, 104, 110, 101, #ff0000)',
+    'plot(close[1])',
+    ''
+  ].join('\n')
+
+  // Refused: the offset itself is valid and the statement is otherwise well-formed,
+  // so the only reason to fail is the literal target.
+  const REFUSED = [
+    '//@version=6',
+    "indicator('refused')",
+    'x = 6[1]',
+    'plot(x)',
+    ''
+  ].join('\n')
+
+  const settle = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 200))
+
+  const makePro = options => new KLineChartPro({
+    container: document.querySelector('#chart'),
+    symbol: { ticker: 'TEST.SH', name: 'I19.2b fixture', pricePrecision: 2, volumePrecision: 0 },
+    period: PERIOD_1M,
+    chartType: 'candlestick',
+    locale: 'en-US',
+    theme: 'light',
+    datafeed,
+    mainIndicators: [],
+    subIndicators: [],
+    ...options
+  })
+
+  const checks = []
+  const expect = (condition, label, detail) => checks.push({ label, ok: Boolean(condition), detail: condition ? '' : String(detail) })
+
+  // The profile has to agree with the header: every source above is v6.
+  const script = (id, source) => [{ id, languageVersion: 6, source, visible: true }]
+
+  const waitReady = async (pro, timeout = 8000) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) {
+      const statuses = pro.getPineScriptStatuses()
+      if (statuses.length > 0 && statuses.every(status => status.state !== 'loading')) return statuses
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return pro.getPineScriptStatuses()
+  }
+
+  // A frame is one `clearRect` and the paints that follow it. Scoping by frame is
+  // what makes "the layer was cleared" observable: a cumulative count of red
+  // rectangles can only grow, so it would report the old drawing forever.
+  const redSince = from => rects.filter(rect => rect.color === RED && rect.frame > from).length
+
+  let pro = makePro({ pineScripts: script('legal', LEGAL) })
+  let statuses = await waitReady(pro)
+  expect(statuses.length === 1 && statuses[0]?.state === 'ready', 'a script reading close[1] still runs', JSON.stringify(statuses))
+  expect(statuses[0]?.code === undefined, 'no diagnostic for the legal script', String(statuses[0]?.code))
+  await settle()
+
+  const firstCount = redSince(0)
+  const first = rects.filter(rect => rect.color === RED)
+  expect(firstCount >= 1, 'the legal script paints its rectangle', `${firstCount} red strokes`)
+  expect(first.every(rect => rect.width > 0 && rect.height > 0), 'the rectangle has a positive size', JSON.stringify(first.map(rect => [rect.width, rect.height])))
+
+  // A refusal must clear the layer, not leave the last drawing standing.
+  const refusalFrame = frame
+  pro.setPineScripts(script('refused', REFUSED))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'error', 'a literal history read fails the run', JSON.stringify(statuses))
+  expect(statuses[0]?.code === 'E_LITERAL_HISTORY', 'the code names the literal rule', String(statuses[0]?.code))
+  expect(String(statuses[0]?.message ?? '').includes('literal'), 'the message says what was indexed', String(statuses[0]?.message))
+  expect(statuses[0]?.line === 3 && statuses[0]?.column === 5, 'the position points at the literal', `${String(statuses[0]?.line)}:${String(statuses[0]?.column)}`)
+  await settle()
+  expect(redSince(refusalFrame) === 0, 'a refused run paints nothing', `${redSince(refusalFrame)} rectangles after the refusal`)
+
+  // The legal script comes back to the same chart.
+  const againFrame = frame
+  pro.setPineScripts(script('legal-again', LEGAL))
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'the legal script runs again after the error', JSON.stringify(statuses))
+  await settle()
+  expect(redSince(againFrame) >= 1, 'the rectangle is painted again', `${redSince(againFrame)} rectangles after the error`)
+
+  // The screenshot is taken here, while the legal script is on screen — not at
+  // the end, where the chart has already been destroyed and the page is blank.
+  window.__i192bMid = { red: redSince(againFrame) }
+  await new Promise(resolve => {
+    const poll = () => (window.__i192bResume === true ? resolve() : setTimeout(poll, 50))
+    poll()
+  })
+  await settle()
+
+  // Destroy leaves no worker behind; a rebuilt instance draws again.
+  pro.destroy()
+  expect(terminated.length === created.length, 'every worker was terminated on destroy', `${created.length}/${terminated.length}`)
+  const rebuiltFrame = frame
+  pro = makePro({ pineScripts: script('rebuilt', LEGAL) })
+  statuses = await waitReady(pro)
+  expect(statuses[0]?.state === 'ready', 'a rebuilt instance runs the legal script', JSON.stringify(statuses))
+  await settle()
+  expect(redSince(rebuiltFrame) >= 1, 'the rebuilt instance paints the rectangle', `${redSince(rebuiltFrame)} rectangles after the rebuild`)
+  pro.destroy()
+  expect(terminated.length === created.length, 'the rebuilt instance left no worker behind', `${created.length}/${terminated.length}`)
+
+  expect(fetches.length === 0, 'no network request was made', JSON.stringify(fetches).slice(0, 80))
+  expect(errors.length === 0, 'no uncaught error reached the page', JSON.stringify(errors).slice(0, 120))
+
+  const failed = checks.filter(check => !check.ok)
+  document.title = failed.length === 0 ? 'I19.2b OK' : `I19.2b FAIL ${failed.length}`
+  window.__i192b = { passed: failed.length === 0, checks, errors, created: created.length, terminated: terminated.length, fetches: fetches.length, rects: rects.length, colours: [...new Set(rects.map(rect => rect.color))] }
+</script>
+</body>
+</html>
